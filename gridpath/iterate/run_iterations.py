@@ -1,0 +1,663 @@
+# Copyright 2026 Sylvan Energy Analytics LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Run a sequence of GridPath scenarios end-to-end in a loop, feeding selected
+results from each run into the inputs of the next run, until a convergence
+condition is met or a maximum number of cycles is reached. Each run uses the
+full *gridpath_run_e2e* functionality (get inputs, solve, import results,
+process results).
+
+Configurations are stored in the database (the iterate_configs,
+iterate_config_steps, iterate_config_data_links, and
+iterate_config_convergence_criteria tables; see
+:mod:`gridpath.iterate.iterate_configs`). A JSON file is the authoring
+format: load it into the database once, then run the config by name.
+
+Use the *gridpath_iterate* command when GridPath is installed:
+
+>>> gridpath_iterate --database PATH/TO/DB --load_config PATH/TO/CONFIG.json
+>>> gridpath_iterate --database PATH/TO/DB --config_name my_loop
+
+(Passing both --load_config and --config_name loads and then runs in one
+call. --list_configs shows the configs in the database; --delete_config
+removes one. Configs in databases created before these tables existed work
+too -- the tables are created on first use.)
+
+What gets passed between the runs and when the iteration stops are both
+modular: data links and convergence criteria are chosen by name in the
+configuration. To see the menu of available types, run:
+
+>>> gridpath_iterate --list_options
+
+The JSON authoring format, e.g.::
+
+    {
+      "run_name": "capex_ra_loop",
+      "max_cycles": 5,
+      "e2e_arguments": ["--scenario_location", "../scenarios",
+                        "--solver", "cbc"],
+      "steps": [
+        {
+          "name": "capacity_expansion",
+          "base_scenario": "capex_base",
+          "e2e_arguments": [],
+          "data_links": [
+            {
+              "type": "project_specified_capacity",
+              "to_step": "resource_adequacy",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "name": "resource_adequacy",
+          "base_scenario": "ra_base",
+          "data_links": [
+            {
+              "type": "unserved_energy_to_temporal",
+              "to_step": "capacity_expansion",
+              "params": {"unserved_energy_threshold_mw": 0.0}
+            }
+          ]
+        }
+      ],
+      "convergence": {
+        "require_all": true,
+        "criteria": [
+          {
+            "type": "project_capacity",
+            "step": "capacity_expansion",
+            "params": {"capacity_tolerance_mw": 1.0}
+          }
+        ]
+      }
+    }
+
+Configuration keys:
+
+* *run_name*: the config's (unique) name in the database; also used in the
+  names of the scenarios and subscenarios the run creates
+* *description*: optional description stored with the config
+* *max_cycles*: the maximum number of full cycles through the steps
+  (default 5); the iteration stops earlier if the convergence criteria are
+  met
+* *e2e_arguments*: extra command-line arguments passed to every
+  *gridpath_run_e2e* call (the --database and --scenario arguments are added
+  automatically); a step's own *e2e_arguments* are appended to these
+* *steps*: the scenarios to run, in order, within each cycle. Each step has
+  a unique *name*, a *base_scenario* (an existing scenario in the database
+  that serves as the template — it is never run or modified itself), and a
+  list of *data_links*. Each data link has a *type* (the name of a module in
+  :mod:`gridpath.iterate.data_links`), a *to_step* (the name of the step
+  whose next run receives the data), and optional link-specific *params*.
+* *convergence*: optional; a list of *criteria*, each with a *type* (the
+  name of a module in :mod:`gridpath.iterate.convergence`), the *step*
+  whose successive results to compare, and optional criterion-specific
+  *params*. If *require_all* is true (the default), all criteria must be
+  met to stop; otherwise any single criterion suffices. With no criteria,
+  the iteration simply runs *max_cycles* cycles.
+
+In each cycle, each step's base scenario is cloned to a new scenario named
+<base_scenario>_<run_name>_c<cycle> with the latest data-link overrides
+applied, and that clone is run end-to-end. Data links are applied right
+after each run, so links to later steps take effect within the same cycle
+and links to earlier steps take effect in the next cycle. Overrides persist
+across cycles: a link that produces no update in some cycle (e.g. no new
+stress days found) leaves its column at the last value rather than
+reverting it to the base scenario's. Convergence is evaluated at the end of
+each cycle; run-to-run criteria need a step to have run twice, while
+single-run threshold criteria (e.g. unserved energy below a limit) can
+stop the iteration after the first cycle.
+
+A summary of the runs is appended to <run_name>_iteration_log.csv next to
+the database file.
+"""
+
+from argparse import ArgumentParser
+import csv
+import datetime
+import json
+import os
+import sys
+
+from db.common_functions import connect_to_database
+from gridpath import run_end_to_end
+from gridpath.common_functions import get_version_parser
+from gridpath.iterate.common_functions import (
+    create_scenario_variant,
+    get_scenario_row,
+    load_plugin_modules,
+)
+from gridpath.iterate.iterate_configs import (
+    create_iterate_config_tables_if_not_exist,
+    delete_config_from_db,
+    list_configs_in_db,
+    load_config_into_db,
+    read_config_from_db,
+)
+
+DATA_LINKS_PACKAGE = "gridpath.iterate.data_links"
+CONVERGENCE_PACKAGE = "gridpath.iterate.convergence"
+
+
+def parse_arguments(args):
+    """
+    :param args: the script arguments specified by the user
+    :return: the parsed known argument values (<class 'argparse.Namespace'>
+    Python object)
+
+    Parse the known arguments.
+    """
+    parser = ArgumentParser(add_help=True, parents=[get_version_parser()])
+
+    parser.add_argument(
+        "--database",
+        default="../db/io.db",
+        help="The database file path relative to the current working "
+        "directory. Defaults to ../db/io.db",
+    )
+    parser.add_argument(
+        "--config_name",
+        help="Name of the iterate config (in the database) to run. Load "
+        "configs into the database with --load_config; list them with "
+        "--list_configs.",
+    )
+    parser.add_argument(
+        "--load_config",
+        help="Path to a JSON configuration file to load into the database "
+        "(see the gridpath.iterate.run_iterations module documentation for "
+        "the format). Loads and exits unless --config_name is also given, "
+        "in which case that config is run after loading.",
+    )
+    parser.add_argument(
+        "--list_configs",
+        default=False,
+        action="store_true",
+        help="List the iterate configs in the database and exit.",
+    )
+    parser.add_argument(
+        "--delete_config",
+        help="Name of an iterate config to delete from the database (runs "
+        "and their scenarios/results are not touched); the script then "
+        "exits.",
+    )
+    parser.add_argument(
+        "--list_options",
+        default=False,
+        action="store_true",
+        help="List the available data link and convergence criterion types "
+        "(the values usable as 'type' in the configuration) and exit.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        default=False,
+        action="store_true",
+        help="If scenarios from a previous run of this config exist, delete "
+        "them (including their results) and re-create them; with "
+        "--load_config, also replace an existing config with the same name.",
+    )
+    parser.add_argument(
+        "--quiet", default=False, action="store_true", help="Don't print run output."
+    )
+
+    parsed_arguments = parser.parse_known_args(args=args)[0]
+
+    return parsed_arguments
+
+
+def list_options():
+    """
+    Print the menu of available plugin types: the data link and convergence
+    criterion modules that can be referenced as 'type' in the configuration
+    file, each with the first paragraph of its module docstring.
+    """
+    import pkgutil
+    from importlib import import_module
+
+    for title, package_name in [
+        ("Available data link types (steps > data_links > type)", DATA_LINKS_PACKAGE),
+        (
+            "Available convergence criterion types (convergence > criteria > type)",
+            CONVERGENCE_PACKAGE,
+        ),
+    ]:
+        package = import_module(package_name)
+        print("{}:".format(title))
+        for module_info in pkgutil.iter_modules(package.__path__):
+            module = import_module("{}.{}".format(package_name, module_info.name))
+            print("\n  * {}".format(module_info.name))
+            first_paragraph = (module.__doc__ or "").strip().split("\n\n")[0]
+            for line in first_paragraph.splitlines():
+                print("      {}".format(line.strip()))
+        print()
+
+
+def load_config(config_path):
+    """
+    :param config_path: path to the JSON configuration file
+    :return: the configuration dictionary
+
+    Load a configuration from its JSON authoring file and apply defaults
+    (used when loading a config into the database; at run time the config
+    is read back from the database in this same shape).
+    """
+    with open(config_path, "r") as f:
+        config = json.load(f)
+
+    if not config.get("run_name"):
+        raise ValueError(
+            "The configuration file must specify a 'run_name' -- it is the "
+            "config's unique name in the database."
+        )
+    config.setdefault("max_cycles", 5)
+    config.setdefault("e2e_arguments", [])
+    config.setdefault("convergence", {})
+    config["convergence"].setdefault("criteria", [])
+    config["convergence"].setdefault("require_all", True)
+
+    return config
+
+
+def validate_config(conn, config, data_link_modules, convergence_modules):
+    """
+    :param conn: the database connection object
+    :param config: the configuration dictionary
+    :param data_link_modules: {type: module} of loaded data link modules
+    :param convergence_modules: {type: module} of loaded convergence modules
+
+    Fail fast on configuration problems before any (potentially very long)
+    scenario runs are started. Plugin modules were already loaded (and their
+    interfaces checked) by this point, so here we check the loop structure
+    and that the base scenarios exist.
+    """
+    steps = config.get("steps", [])
+    if not steps:
+        raise ValueError("The configuration must specify at least one step.")
+
+    step_names = [step["name"] for step in steps]
+    if len(step_names) != len(set(step_names)):
+        raise ValueError("Step names must be unique; got {}.".format(step_names))
+
+    for step in steps:
+        if get_scenario_row(conn=conn, scenario_name=step["base_scenario"]) is None:
+            raise ValueError(
+                "Base scenario '{}' for step '{}' not found in the "
+                "database.".format(step["base_scenario"], step["name"])
+            )
+        for data_link in step.get("data_links", []):
+            if data_link["to_step"] not in step_names:
+                raise ValueError(
+                    "Data link '{}' of step '{}' targets unknown step "
+                    "'{}'.".format(
+                        data_link["type"], step["name"], data_link["to_step"]
+                    )
+                )
+
+    for criterion in config["convergence"]["criteria"]:
+        if criterion["step"] not in step_names:
+            raise ValueError(
+                "Convergence criterion '{}' references unknown step "
+                "'{}'.".format(criterion["type"], criterion["step"])
+            )
+
+
+def run_step_e2e(db_path, scenario_name, config, step, quiet):
+    """
+    :param db_path: the database file path
+    :param scenario_name: the (cloned) scenario to run
+    :param config: the configuration dictionary
+    :param step: the step's configuration dictionary
+    :param quiet: boolean
+
+    Run one scenario through the full end-to-end workflow via
+    run_end_to_end.main(). run_end_to_end exits via sys.exit(1) when an E2E
+    step fails, so convert that into an exception that stops the iteration
+    with context.
+    """
+    e2e_args = (
+        ["--database", db_path, "--scenario", scenario_name]
+        + config["e2e_arguments"]
+        + step.get("e2e_arguments", [])
+    )
+    if quiet:
+        e2e_args += ["--quiet"]
+
+    try:
+        run_end_to_end.main(args=e2e_args)
+    except SystemExit as e:
+        if e.code:
+            raise RuntimeError(
+                "End-to-end run failed for scenario '{}' (step '{}'). See "
+                "the run output/logs for details.".format(scenario_name, step["name"])
+            ) from e
+        raise
+
+
+def check_convergence(db_path, config, convergence_modules, scenario_history, quiet):
+    """
+    :param db_path: the database file path
+    :param config: the configuration dictionary
+    :param convergence_modules: {type: module} of loaded convergence modules
+    :param scenario_history: {step_name: [{"cycle", "scenario_id",
+        "scenario_name"}, ...]} of the runs so far
+    :param quiet: boolean
+    :return: boolean; whether the iteration has converged
+
+    Evaluate all convergence criteria. Run-to-run criteria (the default)
+    compare each step's two most recent runs and so cannot be met before
+    the step has run twice; criteria that declare REQUIRES_PREVIOUS_RUN =
+    False (e.g. an unserved-energy threshold) evaluate the most recent run
+    only and can be met from the first cycle. With no criteria configured,
+    never report convergence (the iteration then runs for max_cycles).
+    """
+    criteria = config["convergence"]["criteria"]
+    if not criteria:
+        return False
+
+    conn = connect_to_database(db_path=db_path)
+    criteria_met = []
+    for criterion in criteria:
+        module = convergence_modules[criterion["type"]]
+        requires_previous_run = getattr(module, "REQUIRES_PREVIOUS_RUN", True)
+        history = scenario_history[criterion["step"]]
+        if len(history) < (2 if requires_previous_run else 1):
+            criteria_met.append(False)
+            continue
+
+        converged, message = module.check(
+            conn=conn,
+            current_scenario_id=history[-1]["scenario_id"],
+            previous_scenario_id=(
+                history[-2]["scenario_id"] if requires_previous_run else None
+            ),
+            params=criterion.get("params", {}),
+        )
+        if not quiet:
+            print(
+                "...convergence criterion '{}' on step '{}': {} ({})".format(
+                    criterion["type"],
+                    criterion["step"],
+                    "met" if converged else "not met",
+                    message,
+                )
+            )
+        criteria_met.append(converged)
+    conn.close()
+
+    if config["convergence"]["require_all"]:
+        return all(criteria_met)
+    else:
+        return any(criteria_met)
+
+
+def append_to_iteration_log(log_path, row):
+    """
+    :param log_path: the iteration log CSV path
+    :param row: dictionary with the run's summary info
+
+    Append a row to the iteration log CSV, writing the header first if the
+    file does not exist yet.
+    """
+    write_header = not os.path.exists(log_path)
+    with open(log_path, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+        if write_header:
+            writer.writeheader()
+        writer.writerow(row)
+
+
+def main(args=None):
+    """
+    The *gridpath_iterate* entry point: orchestrate the iteration loop.
+    """
+    if args is None:
+        args = sys.argv[1:]
+
+    parsed_args = parse_arguments(args=args)
+
+    if parsed_args.list_options:
+        list_options()
+        return
+
+    db_path = parsed_args.database
+    quiet = parsed_args.quiet
+
+    # Make sure the config tables exist (databases created before the
+    # tables were added to the schema get them here), then handle the
+    # config-management operations
+    conn = connect_to_database(db_path=db_path)
+    create_iterate_config_tables_if_not_exist(conn=conn)
+
+    if parsed_args.list_configs:
+        list_configs_in_db(conn=conn)
+        conn.close()
+        return
+
+    if parsed_args.delete_config:
+        delete_config_from_db(conn=conn, config_name=parsed_args.delete_config)
+        conn.close()
+        if not quiet:
+            print("Deleted iterate config '{}'.".format(parsed_args.delete_config))
+        return
+
+    if parsed_args.load_config:
+        try:
+            loaded_name = load_config_into_db(
+                conn=conn,
+                config=load_config(config_path=parsed_args.load_config),
+                overwrite=parsed_args.overwrite,
+            )
+        except KeyError as e:
+            raise ValueError(
+                "Configuration file '{}' is missing the required key "
+                "{}.".format(parsed_args.load_config, e)
+            ) from e
+        if not quiet:
+            print("Loaded iterate config '{}' into the database.".format(loaded_name))
+        if parsed_args.config_name is None:
+            conn.close()
+            return
+
+    if parsed_args.config_name is None:
+        conn.close()
+        raise ValueError(
+            "Specify --config_name to run an iterate config (or use "
+            "--load_config to load one from a JSON file, --list_configs to "
+            "see what is in the database, --list_options to see the "
+            "available data link/convergence types, or --delete_config)."
+        )
+
+    config = read_config_from_db(conn=conn, config_name=parsed_args.config_name)
+    conn.close()
+
+    run_name = config["run_name"]
+    steps = config["steps"]
+
+    # Load the requested data link and convergence plugin modules (this also
+    # checks that they implement the required interface)
+    data_link_modules = load_plugin_modules(
+        plugin_types={
+            data_link["type"]
+            for step in steps
+            for data_link in step.get("data_links", [])
+        },
+        package=DATA_LINKS_PACKAGE,
+        required_function="apply",
+    )
+    convergence_modules = load_plugin_modules(
+        plugin_types={
+            criterion["type"] for criterion in config["convergence"]["criteria"]
+        },
+        package=CONVERGENCE_PACKAGE,
+        required_function="check",
+    )
+
+    # Fail fast on configuration problems
+    conn = connect_to_database(db_path=db_path)
+    validate_config(
+        conn=conn,
+        config=config,
+        data_link_modules=data_link_modules,
+        convergence_modules=convergence_modules,
+    )
+    conn.close()
+
+    iteration_log_path = os.path.join(
+        os.path.dirname(os.path.abspath(db_path)),
+        "{}_iteration_log.csv".format(run_name),
+    )
+
+    # Scenarios-table column overrides accumulated by data links. These
+    # persist across cycles (each clone gets the latest override for each
+    # column), so a link that produces no update in some cycle -- e.g. no
+    # new stress days found -- does not revert its column to the base value
+    pending_overrides = {step["name"]: {} for step in steps}
+    # The scenarios each step has run so far (for convergence checks)
+    scenario_history = {step["name"]: [] for step in steps}
+
+    converged = False
+    cycles_run = 0
+    for cycle in range(1, config["max_cycles"] + 1):
+        cycles_run = cycle
+        if not quiet:
+            print(
+                "Starting gridpath_iterate run '{}' cycle {} of up to "
+                "{}".format(run_name, cycle, config["max_cycles"])
+            )
+
+        for step in steps:
+            step_name = step["name"]
+            variant_name = "{}_{}_c{}".format(step["base_scenario"], run_name, cycle)
+            if not quiet:
+                print(
+                    "...step '{}': creating scenario '{}' from base '{}' "
+                    "with overrides {}".format(
+                        step_name,
+                        variant_name,
+                        step["base_scenario"],
+                        pending_overrides[step_name],
+                    )
+                )
+
+            # Clone the base scenario with any pending data-link overrides
+            conn = connect_to_database(db_path=db_path)
+            scenario_id = create_scenario_variant(
+                conn=conn,
+                base_scenario_name=step["base_scenario"],
+                variant_scenario_name=variant_name,
+                variant_description="Created by gridpath_iterate run '{}', "
+                "cycle {}.".format(run_name, cycle),
+                column_overrides=pending_overrides[step_name],
+                overwrite=parsed_args.overwrite,
+            )
+            conn.close()
+
+            # Run the scenario end-to-end
+            step_start_time = datetime.datetime.now()
+            run_step_e2e(
+                db_path=db_path,
+                scenario_name=variant_name,
+                config=config,
+                step=step,
+                quiet=quiet,
+            )
+            step_end_time = datetime.datetime.now()
+
+            scenario_history[step_name].append(
+                {
+                    "cycle": cycle,
+                    "scenario_id": scenario_id,
+                    "scenario_name": variant_name,
+                }
+            )
+            append_to_iteration_log(
+                log_path=iteration_log_path,
+                row={
+                    "run_name": run_name,
+                    "cycle": cycle,
+                    "step": step_name,
+                    "scenario_id": scenario_id,
+                    "scenario_name": variant_name,
+                    "start_time": step_start_time,
+                    "end_time": step_end_time,
+                },
+            )
+
+            # Apply this step's data links to build the target steps' inputs
+            for data_link in step.get("data_links", []):
+                if not quiet:
+                    print(
+                        "...step '{}': applying data link '{}' to step "
+                        "'{}'".format(
+                            step_name, data_link["type"], data_link["to_step"]
+                        )
+                    )
+                target_step = next(
+                    s for s in steps if s["name"] == data_link["to_step"]
+                )
+                conn = connect_to_database(db_path=db_path)
+                overrides = data_link_modules[data_link["type"]].apply(
+                    conn=conn,
+                    source_scenario_id=scenario_id,
+                    source_scenario_name=variant_name,
+                    target_base_scenario_name=target_step["base_scenario"],
+                    target_current_overrides=dict(
+                        pending_overrides[data_link["to_step"]]
+                    ),
+                    run_name=run_name,
+                    cycle=cycle,
+                    params=data_link.get("params", {}),
+                    quiet=quiet,
+                )
+                conn.commit()
+                conn.close()
+                pending_overrides[data_link["to_step"]].update(overrides)
+
+        # Evaluate convergence at the end of each full cycle
+        if check_convergence(
+            db_path=db_path,
+            config=config,
+            convergence_modules=convergence_modules,
+            scenario_history=scenario_history,
+            quiet=quiet,
+        ):
+            converged = True
+            break
+
+    if not quiet:
+        if converged:
+            print(
+                "gridpath_iterate run '{}' converged after {} cycle(s).".format(
+                    run_name, cycles_run
+                )
+            )
+        elif config["convergence"]["criteria"]:
+            print(
+                "gridpath_iterate run '{}' stopped after reaching the "
+                "maximum of {} cycle(s) without converging.".format(
+                    run_name, config["max_cycles"]
+                )
+            )
+        else:
+            print(
+                "gridpath_iterate run '{}' completed {} cycle(s) (no "
+                "convergence criteria configured).".format(run_name, cycles_run)
+            )
+
+    return converged, cycles_run, scenario_history
+
+
+if __name__ == "__main__":
+    main(args=sys.argv[1:])

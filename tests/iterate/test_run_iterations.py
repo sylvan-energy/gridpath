@@ -1,0 +1,262 @@
+# Copyright 2026 Sylvan Energy Analytics LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import csv
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+from gridpath.iterate.run_iterations import (
+    append_to_iteration_log,
+    check_convergence,
+    load_config,
+    validate_config,
+)
+from tests.iterate.common_fixtures import add_scenario, build_schema_db
+
+MINIMAL_CONFIG_JSON = {
+    "run_name": "loop",
+    "steps": [{"name": "capex", "base_scenario": "capex_base"}],
+}
+
+
+def write_json(directory, contents):
+    path = os.path.join(directory, "config.json")
+    with open(path, "w") as f:
+        json.dump(contents, f)
+
+    return path
+
+
+class TestLoadConfig(unittest.TestCase):
+    def test_defaults_applied(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            config = load_config(write_json(tmp_dir, MINIMAL_CONFIG_JSON))
+        self.assertEqual(config["run_name"], "loop")
+        self.assertEqual(config["max_cycles"], 5)
+        self.assertEqual(config["e2e_arguments"], [])
+        self.assertEqual(config["convergence"]["criteria"], [])
+        self.assertTrue(config["convergence"]["require_all"])
+
+    def test_missing_run_name_raises(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = write_json(tmp_dir, {"steps": []})
+            with self.assertRaisesRegex(ValueError, "run_name"):
+                load_config(path)
+
+
+class TestValidateConfig(unittest.TestCase):
+    def setUp(self):
+        self.conn = build_schema_db()
+        add_scenario(self.conn, "capex_base")
+        add_scenario(self.conn, "ra_base")
+
+    def tearDown(self):
+        self.conn.close()
+
+    def validate(self, config):
+        # Apply the same defaults load_config would
+        config.setdefault("convergence", {"criteria": [], "require_all": True})
+        validate_config(
+            conn=self.conn,
+            config=config,
+            data_link_modules={},
+            convergence_modules={},
+        )
+
+    def test_valid_config_passes(self):
+        self.validate(
+            {
+                "steps": [
+                    {
+                        "name": "capex",
+                        "base_scenario": "capex_base",
+                        "data_links": [{"type": "x", "to_step": "ra", "params": {}}],
+                    },
+                    {"name": "ra", "base_scenario": "ra_base"},
+                ],
+                "convergence": {
+                    "criteria": [{"type": "y", "step": "capex"}],
+                    "require_all": True,
+                },
+            }
+        )
+
+    def test_no_steps_raises(self):
+        with self.assertRaisesRegex(ValueError, "at least one step"):
+            self.validate({"steps": []})
+
+    def test_duplicate_step_names_raise(self):
+        with self.assertRaisesRegex(ValueError, "unique"):
+            self.validate(
+                {
+                    "steps": [
+                        {"name": "capex", "base_scenario": "capex_base"},
+                        {"name": "capex", "base_scenario": "ra_base"},
+                    ]
+                }
+            )
+
+    def test_missing_base_scenario_raises(self):
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.validate(
+                {"steps": [{"name": "capex", "base_scenario": "no_such_scenario"}]}
+            )
+
+    def test_data_link_to_unknown_step_raises(self):
+        with self.assertRaisesRegex(ValueError, "unknown step"):
+            self.validate(
+                {
+                    "steps": [
+                        {
+                            "name": "capex",
+                            "base_scenario": "capex_base",
+                            "data_links": [{"type": "x", "to_step": "nope"}],
+                        }
+                    ]
+                }
+            )
+
+    def test_criterion_on_unknown_step_raises(self):
+        with self.assertRaisesRegex(ValueError, "unknown step"):
+            self.validate(
+                {
+                    "steps": [{"name": "capex", "base_scenario": "capex_base"}],
+                    "convergence": {
+                        "criteria": [{"type": "y", "step": "nope"}],
+                        "require_all": True,
+                    },
+                }
+            )
+
+
+class TestCheckConvergence(unittest.TestCase):
+    """
+    check_convergence is tested with fake criterion modules
+    (SimpleNamespace stands in for a module), so no results tables are
+    needed -- only a database file for the connection.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "test.db")
+        sqlite3.connect(self.db_path).close()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    @staticmethod
+    def make_config(criteria, require_all=True):
+        return {"convergence": {"criteria": criteria, "require_all": require_all}}
+
+    def run_check(self, criteria_modules, criteria, history_lengths, require_all=True):
+        """
+        :param criteria_modules: {type: fake module}
+        :param criteria: criteria config list
+        :param history_lengths: {step: number of runs so far}
+        """
+        scenario_history = {
+            step: [
+                {"cycle": cycle, "scenario_id": cycle, "scenario_name": "s"}
+                for cycle in range(1, n_runs + 1)
+            ]
+            for step, n_runs in history_lengths.items()
+        }
+
+        return check_convergence(
+            db_path=self.db_path,
+            config=self.make_config(criteria, require_all),
+            convergence_modules=criteria_modules,
+            scenario_history=scenario_history,
+            quiet=True,
+        )
+
+    def test_no_criteria_never_converges(self):
+        self.assertFalse(self.run_check({}, [], {"capex": 5}))
+
+    def test_run_to_run_criterion_needs_two_runs(self):
+        calls = []
+
+        def fake_check(conn, current_scenario_id, previous_scenario_id, params):
+            calls.append((current_scenario_id, previous_scenario_id))
+            return True, "ok"
+
+        module = SimpleNamespace(check=fake_check)  # no REQUIRES_PREVIOUS_RUN
+        criteria = [{"type": "fake", "step": "capex"}]
+
+        self.assertFalse(self.run_check({"fake": module}, criteria, {"capex": 1}))
+        self.assertEqual(calls, [])  # not evaluated with a single run
+
+        self.assertTrue(self.run_check({"fake": module}, criteria, {"capex": 2}))
+        # Called with the two most recent runs
+        self.assertEqual(calls, [(2, 1)])
+
+    def test_single_run_criterion_evaluated_from_first_cycle(self):
+        calls = []
+
+        def fake_check(conn, current_scenario_id, previous_scenario_id, params):
+            calls.append((current_scenario_id, previous_scenario_id))
+            return True, "ok"
+
+        module = SimpleNamespace(check=fake_check, REQUIRES_PREVIOUS_RUN=False)
+        self.assertTrue(
+            self.run_check(
+                {"fake": module},
+                [{"type": "fake", "step": "ra"}],
+                {"ra": 1},
+            )
+        )
+        # previous_scenario_id is None for single-run criteria
+        self.assertEqual(calls, [(1, None)])
+
+    def test_require_all_vs_any(self):
+        met = SimpleNamespace(
+            check=lambda **kwargs: (True, "met"), REQUIRES_PREVIOUS_RUN=False
+        )
+        not_met = SimpleNamespace(
+            check=lambda **kwargs: (False, "not met"), REQUIRES_PREVIOUS_RUN=False
+        )
+        modules = {"met": met, "not_met": not_met}
+        criteria = [
+            {"type": "met", "step": "capex"},
+            {"type": "not_met", "step": "capex"},
+        ]
+        self.assertFalse(
+            self.run_check(modules, criteria, {"capex": 1}, require_all=True)
+        )
+        self.assertTrue(
+            self.run_check(modules, criteria, {"capex": 1}, require_all=False)
+        )
+
+
+class TestIterationLog(unittest.TestCase):
+    def test_header_written_once_and_rows_appended(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            log_path = os.path.join(tmp_dir, "log.csv")
+            row = {"run_name": "loop", "cycle": 1, "step": "capex"}
+            append_to_iteration_log(log_path=log_path, row=row)
+            append_to_iteration_log(log_path=log_path, row=dict(row, cycle=2))
+            with open(log_path) as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["cycle"], "1")
+        self.assertEqual(rows[1]["cycle"], "2")
+        self.assertEqual(rows[1]["run_name"], "loop")
+
+
+if __name__ == "__main__":
+    unittest.main()

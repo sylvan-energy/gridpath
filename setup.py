@@ -71,6 +71,7 @@ setup(
             "gridpath_run = gridpath.run_scenario:main",
             "gridpath_run_parallel = gridpath.run_scenario_parallel:main",
             "gridpath_run_e2e = gridpath.run_end_to_end:main",
+            "gridpath_iterate = gridpath.iterate.run_iterations:main",
             "gridpath_get_inputs = gridpath.get_scenario_inputs:main",
             "gridpath_import_results = " "gridpath.import_scenario_results:main",
             "gridpath_process_results = gridpath.process_results:main",
