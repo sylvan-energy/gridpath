@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import csv
+import io
 import json
 import os
 import sqlite3
@@ -24,6 +26,7 @@ from gridpath.iterate.run_iterations import (
     append_to_iteration_log,
     check_convergence,
     load_config,
+    parse_arguments,
     validate_config,
 )
 from tests.iterate.common_fixtures import add_scenario, build_schema_db
@@ -40,6 +43,23 @@ def write_json(directory, contents):
         json.dump(contents, f)
 
     return path
+
+
+class TestParseArguments(unittest.TestCase):
+    def test_max_cycles_defaults_to_none(self):
+        parsed = parse_arguments(["--config_name", "loop"])
+        self.assertIsNone(parsed.max_cycles)
+
+    def test_max_cycles_parsed_as_int(self):
+        parsed = parse_arguments(["--config_name", "loop", "--max_cycles", "3"])
+        self.assertEqual(parsed.max_cycles, 3)
+
+    def test_max_cycles_must_be_a_positive_integer(self):
+        # Invalid values make argparse exit with an error (stderr silenced)
+        for bad_value in ["0", "-2", "two"]:
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    parse_arguments(["--max_cycles", bad_value])
 
 
 class TestLoadConfig(unittest.TestCase):

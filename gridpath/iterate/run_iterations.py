@@ -92,7 +92,10 @@ Configuration keys:
 * *description*: optional description stored with the config
 * *max_cycles*: the maximum number of full cycles through the steps
   (default 5); the iteration stops earlier if the convergence criteria are
-  met
+  met. The *--max_cycles* command-line argument overrides this per run
+  without modifying the stored config -- e.g. force a single cycle with
+  --max_cycles 1, or extend a run that hit the config's limit without
+  converging.
 * *e2e_arguments*: extra command-line arguments passed to every
   *gridpath_run_e2e* call (the --database and --scenario arguments are added
   automatically); a step's own *e2e_arguments* are appended to these
@@ -152,6 +155,23 @@ DATA_LINKS_PACKAGE = "gridpath.iterate.data_links"
 CONVERGENCE_PACKAGE = "gridpath.iterate.convergence"
 
 
+def positive_int(value):
+    """
+    Argparse type for arguments that must be positive integers (e.g. the
+    number of cycles).
+    """
+    from argparse import ArgumentTypeError
+
+    try:
+        int_value = int(value)
+    except ValueError:
+        raise ArgumentTypeError("'{}' is not an integer".format(value))
+    if int_value < 1:
+        raise ArgumentTypeError("'{}' is not a positive integer".format(value))
+
+    return int_value
+
+
 def parse_arguments(args):
     """
     :param args: the script arguments specified by the user
@@ -192,6 +212,14 @@ def parse_arguments(args):
         help="Name of an iterate config to delete from the database (runs "
         "and their scenarios/results are not touched); the script then "
         "exits.",
+    )
+    parser.add_argument(
+        "--max_cycles",
+        type=positive_int,
+        help="Number of cycles (loops through the steps) to run, overriding "
+        "the config's max_cycles for this run only (the stored config is "
+        "not modified). The iteration still stops earlier if the "
+        "convergence criteria are met.",
     )
     parser.add_argument(
         "--list_options",
@@ -481,6 +509,16 @@ def main(args=None):
 
     config = read_config_from_db(conn=conn, config_name=parsed_args.config_name)
     conn.close()
+
+    # A per-run cycle count from the command line overrides the config's
+    # (the stored config is not modified)
+    if parsed_args.max_cycles is not None:
+        if not quiet:
+            print(
+                "Running {} cycle(s) (--max_cycles given; the config "
+                "specifies {}).".format(parsed_args.max_cycles, config["max_cycles"])
+            )
+        config["max_cycles"] = parsed_args.max_cycles
 
     run_name = config["run_name"]
     steps = config["steps"]
