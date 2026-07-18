@@ -12,11 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import sqlite3
+import tempfile
 import unittest
 
 from gridpath.iterate.common_functions import (
     create_scenario_variant,
     create_subscenario,
+    get_database_directory,
     get_scenario_row,
     load_plugin_modules,
 )
@@ -145,6 +149,22 @@ class TestScenarioHelpers(unittest.TestCase):
             (first_id,),
         ).fetchone()
         self.assertEqual((name, description), ("first", "first desc"))
+
+
+class TestGetDatabaseDirectory(unittest.TestCase):
+    def test_file_database_returns_its_directory(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = os.path.join(tmp_dir, "test.db")
+            conn = sqlite3.connect(db_path)
+            self.assertEqual(
+                get_database_directory(conn=conn), os.path.realpath(tmp_dir)
+            )
+            conn.close()
+
+    def test_in_memory_database_falls_back_to_cwd(self):
+        conn = sqlite3.connect(":memory:")
+        self.assertEqual(get_database_directory(conn=conn), os.getcwd())
+        conn.close()
 
 
 class TestLoadPluginModules(unittest.TestCase):

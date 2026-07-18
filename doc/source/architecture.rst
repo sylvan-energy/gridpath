@@ -64,6 +64,40 @@ gridpath.run_end_to_end
 .. automodule:: gridpath.run_end_to_end
 
 
+Iterative Multi-Scenario Runs
+*****************************
+
+gridpath.iterate.run_iterations
+===============================
+.. automodule:: gridpath.iterate.run_iterations
+
+gridpath.iterate.data_links
+===========================
+.. automodule:: gridpath.iterate.data_links
+
+.. automodule:: gridpath.iterate.data_links.project_specified_capacity
+
+.. automodule:: gridpath.iterate.data_links.transmission_specified_capacity
+
+.. automodule:: gridpath.iterate.data_links.unserved_energy_to_temporal
+
+.. automodule:: gridpath.iterate.data_links.unserved_energy_to_temporal_structure_csv
+
+gridpath.iterate.convergence
+============================
+.. automodule:: gridpath.iterate.convergence
+
+.. automodule:: gridpath.iterate.convergence.project_capacity
+
+.. automodule:: gridpath.iterate.convergence.transmission_capacity
+
+.. automodule:: gridpath.iterate.convergence.unserved_energy
+
+gridpath.iterate.iterate_configs
+================================
+.. automodule:: gridpath.iterate.iterate_configs
+
+
 Input Validation
 ****************
 

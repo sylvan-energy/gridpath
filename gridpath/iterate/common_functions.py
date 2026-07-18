@@ -19,6 +19,7 @@ link and convergence modules.
 """
 
 from importlib import import_module
+import os
 
 from db.utilities.scenario import (
     check_if_scenario_name_exists,
@@ -144,6 +145,24 @@ def create_subscenario(conn, subscenario_table, name, description):
     )
 
     return c.lastrowid
+
+
+def get_database_directory(conn):
+    """
+    :param conn: the database connection object
+    :return: the directory of the connection's database file (the current
+        working directory for in-memory databases)
+
+    Used by data links that write files (e.g. a temporal-structure
+    overwrite CSV) to place them next to the database by default.
+    """
+    for _, name, filename in conn.execute("PRAGMA database_list;"):
+        if name == "main":
+            if filename:
+                return os.path.dirname(os.path.abspath(filename))
+            break
+
+    return os.getcwd()
 
 
 def load_plugin_modules(plugin_types, package, required_function):

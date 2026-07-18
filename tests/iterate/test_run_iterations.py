@@ -22,11 +22,13 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
 from gridpath.iterate.run_iterations import (
     append_to_iteration_log,
     check_convergence,
     load_config,
     parse_arguments,
+    route_data_link_return,
     validate_config,
 )
 from tests.iterate.common_fixtures import add_scenario, build_schema_db
@@ -261,6 +263,69 @@ class TestCheckConvergence(unittest.TestCase):
         self.assertTrue(
             self.run_check(modules, criteria, {"capex": 1}, require_all=False)
         )
+
+
+class TestRouteDataLinkReturn(unittest.TestCase):
+    def setUp(self):
+        self.pending_overrides = {"capex": {}, "ra": {}}
+        self.pending_e2e_arguments = {"capex": {}, "ra": {}}
+        self.pending_skip = {"capex": False, "ra": False}
+
+    def route(self, returned, data_link_type="some_link", to_step="ra"):
+        route_data_link_return(
+            returned=returned,
+            data_link_type=data_link_type,
+            to_step=to_step,
+            pending_overrides=self.pending_overrides,
+            pending_e2e_arguments=self.pending_e2e_arguments,
+            pending_skip=self.pending_skip,
+        )
+
+    def test_column_overrides_merged(self):
+        self.route({"temporal_scenario_id": 7})
+        self.route({"project_specified_capacity_scenario_id": 3})
+        self.assertEqual(
+            self.pending_overrides["ra"],
+            {"temporal_scenario_id": 7, "project_specified_capacity_scenario_id": 3},
+        )
+        self.assertEqual(self.pending_e2e_arguments["ra"], {})
+        self.assertFalse(self.pending_skip["ra"])
+
+    def test_e2e_arguments_stored_per_link_type_and_replaced(self):
+        self.route({E2E_ARGUMENTS_KEY: ["--flag", "a"]}, data_link_type="link1")
+        self.route({E2E_ARGUMENTS_KEY: ["--flag", "b"]}, data_link_type="link2")
+        self.assertEqual(
+            self.pending_e2e_arguments["ra"],
+            {"link1": ["--flag", "a"], "link2": ["--flag", "b"]},
+        )
+        # A link returning the key again replaces only its own contribution
+        self.route({E2E_ARGUMENTS_KEY: ["--flag", "c"]}, data_link_type="link1")
+        self.assertEqual(
+            self.pending_e2e_arguments["ra"],
+            {"link1": ["--flag", "c"], "link2": ["--flag", "b"]},
+        )
+        # A link returning nothing keeps its previous contribution
+        self.route({}, data_link_type="link1")
+        self.assertEqual(self.pending_e2e_arguments["ra"]["link1"], ["--flag", "c"])
+        # No reserved keys leaked into the column overrides
+        self.assertEqual(self.pending_overrides["ra"], {})
+
+    def test_skip_signal_sets_flag_for_target_only(self):
+        self.route({SKIP_NEXT_RUN_KEY: True})
+        self.assertTrue(self.pending_skip["ra"])
+        self.assertFalse(self.pending_skip["capex"])
+        self.assertEqual(self.pending_overrides["ra"], {})
+
+    def test_reserved_keys_combined_with_column_overrides(self):
+        returned = {
+            "temporal_scenario_id": 7,
+            E2E_ARGUMENTS_KEY: ["--flag"],
+        }
+        self.route(returned)
+        self.assertEqual(self.pending_overrides["ra"], {"temporal_scenario_id": 7})
+        self.assertEqual(self.pending_e2e_arguments["ra"]["some_link"], ["--flag"])
+        # The link's returned dictionary is not mutated
+        self.assertIn(E2E_ARGUMENTS_KEY, returned)
 
 
 class TestIterationLog(unittest.TestCase):

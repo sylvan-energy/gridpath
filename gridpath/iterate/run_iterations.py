@@ -119,7 +119,12 @@ after each run, so links to later steps take effect within the same cycle
 and links to earlier steps take effect in the next cycle. Overrides persist
 across cycles: a link that produces no update in some cycle (e.g. no new
 stress days found) leaves its column at the last value rather than
-reverting it to the base scenario's. Convergence is evaluated at the end of
+reverting it to the base scenario's. Besides scenario-column overrides,
+data links can contribute extra gridpath_run_e2e arguments for the target's
+next run (e.g. a temporal-structure CSV overwrite restricting the run to
+the source's unserved-energy conditions) or request that the target's next
+run be skipped entirely -- see :mod:`gridpath.iterate.data_links` for the
+reserved-key contract. Convergence is evaluated at the end of
 each cycle; run-to-run criteria need a step to have run twice, while
 single-run threshold criteria (e.g. unserved energy below a limit) can
 stop the iteration after the first cycle.
@@ -143,6 +148,7 @@ from gridpath.iterate.common_functions import (
     get_scenario_row,
     load_plugin_modules,
 )
+from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
 from gridpath.iterate.iterate_configs import (
     create_iterate_config_tables_if_not_exist,
     delete_config_from_db,
@@ -341,12 +347,39 @@ def validate_config(conn, config, data_link_modules, convergence_modules):
             )
 
 
-def run_step_e2e(db_path, scenario_name, config, step, quiet):
+def route_data_link_return(
+    returned,
+    data_link_type,
+    to_step,
+    pending_overrides,
+    pending_e2e_arguments,
+    pending_skip,
+):
+    """
+    :param returned: the dictionary a data link's apply() returned
+
+    Route a data link's return value into the pending-state structures:
+    reserved keys (see gridpath.iterate.data_links) update the target
+    step's extra e2e arguments (per link type) or set its one-shot skip
+    flag; everything else is scenarios-table column overrides.
+    """
+    returned = dict(returned)
+    if returned.pop(SKIP_NEXT_RUN_KEY, False):
+        pending_skip[to_step] = True
+    link_e2e_arguments = returned.pop(E2E_ARGUMENTS_KEY, None)
+    if link_e2e_arguments is not None:
+        pending_e2e_arguments[to_step][data_link_type] = link_e2e_arguments
+    pending_overrides[to_step].update(returned)
+
+
+def run_step_e2e(db_path, scenario_name, config, step, data_link_arguments, quiet):
     """
     :param db_path: the database file path
     :param scenario_name: the (cloned) scenario to run
     :param config: the configuration dictionary
     :param step: the step's configuration dictionary
+    :param data_link_arguments: extra command-line arguments contributed by
+        data links (e.g. a temporal-structure CSV overwrite)
     :param quiet: boolean
 
     Run one scenario through the full end-to-end workflow via
@@ -358,6 +391,7 @@ def run_step_e2e(db_path, scenario_name, config, step, quiet):
         ["--database", db_path, "--scenario", scenario_name]
         + config["e2e_arguments"]
         + step.get("e2e_arguments", [])
+        + data_link_arguments
     )
     if quiet:
         e2e_args += ["--quiet"]
@@ -562,6 +596,13 @@ def main(args=None):
     # column), so a link that produces no update in some cycle -- e.g. no
     # new stress days found -- does not revert its column to the base value
     pending_overrides = {step["name"]: {} for step in steps}
+    # Extra e2e command-line arguments contributed by data links (e.g. a
+    # temporal-structure CSV overwrite), per target step and link type;
+    # these also persist across cycles
+    pending_e2e_arguments = {step["name"]: {} for step in steps}
+    # One-shot skip flags: a data link can request that the target step's
+    # next run be skipped (e.g. no unserved-energy conditions to re-run)
+    pending_skip = {step["name"]: False for step in steps}
     # The scenarios each step has run so far (for convergence checks)
     scenario_history = {step["name"]: [] for step in steps}
 
@@ -577,15 +618,39 @@ def main(args=None):
 
         for step in steps:
             step_name = step["name"]
+
+            # A data link may have requested that this step's next run be
+            # skipped (one-shot)
+            if pending_skip[step_name]:
+                pending_skip[step_name] = False
+                if not quiet:
+                    print(
+                        "...step '{}': skipping this cycle (requested by a "
+                        "data link)".format(step_name)
+                    )
+                continue
+
+            data_link_arguments = [
+                argument
+                for arguments in pending_e2e_arguments[step_name].values()
+                for argument in arguments
+            ]
             variant_name = "{}_{}_c{}".format(step["base_scenario"], run_name, cycle)
             if not quiet:
                 print(
                     "...step '{}': creating scenario '{}' from base '{}' "
-                    "with overrides {}".format(
+                    "with overrides {}{}".format(
                         step_name,
                         variant_name,
                         step["base_scenario"],
                         pending_overrides[step_name],
+                        (
+                            " and data-link e2e arguments {}".format(
+                                data_link_arguments
+                            )
+                            if data_link_arguments
+                            else ""
+                        ),
                     )
                 )
 
@@ -609,6 +674,7 @@ def main(args=None):
                 scenario_name=variant_name,
                 config=config,
                 step=step,
+                data_link_arguments=data_link_arguments,
                 quiet=quiet,
             )
             step_end_time = datetime.datetime.now()
@@ -661,7 +727,14 @@ def main(args=None):
                 )
                 conn.commit()
                 conn.close()
-                pending_overrides[data_link["to_step"]].update(overrides)
+                route_data_link_return(
+                    returned=overrides,
+                    data_link_type=data_link["type"],
+                    to_step=data_link["to_step"],
+                    pending_overrides=pending_overrides,
+                    pending_e2e_arguments=pending_e2e_arguments,
+                    pending_skip=pending_skip,
+                )
 
         # Evaluate convergence at the end of each full cycle
         if check_convergence(

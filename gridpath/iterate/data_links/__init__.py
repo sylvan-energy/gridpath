@@ -51,6 +51,30 @@ base scenario's column value otherwise. The orchestrator commits the
 connection after apply() returns, so modules do not need to commit
 themselves.
 
+In addition to scenarios-table columns, the returned dictionary may contain
+two RESERVED KEYS (constants in this package, leading-underscore names that
+can never collide with scenario columns) for links that affect how the
+target is run rather than its scenario definition:
+
+* E2E_ARGUMENTS_KEY ("_e2e_arguments"): a list of extra command-line
+  arguments for the target's next gridpath_run_e2e call (e.g. a
+  --temporal_structure_csv_overwrite pointing at a file this link wrote).
+  Like column overrides these persist across cycles per link type: the
+  link's previous argument list is replaced when the key is returned again
+  and kept when it is not.
+* SKIP_NEXT_RUN_KEY ("_skip_next_run"): True means the target step's next
+  run is skipped entirely (no clone is created). One-shot: the skip is
+  cleared after taking effect, so a link that wants to keep skipping must
+  return the key each cycle. Use when the link's results mean there is
+  nothing for the target to do (e.g. no unserved-energy conditions to
+  re-run).
+
 To add a new link type, add a module here implementing apply() and reference
 its module name as the "type" of a data link in the iterate config file.
 """
+
+# Reserved keys in the dictionary returned by apply() -- see the module
+# docstring; the leading underscore guarantees no collision with
+# scenarios-table column names
+E2E_ARGUMENTS_KEY = "_e2e_arguments"
+SKIP_NEXT_RUN_KEY = "_skip_next_run"
