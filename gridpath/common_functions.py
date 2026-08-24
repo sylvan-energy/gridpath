@@ -19,6 +19,7 @@ import warnings
 
 from argparse import ArgumentParser
 
+import numpy as np
 import pandas as pd
 
 from version import __version__
@@ -808,3 +809,160 @@ def none_dual_type_error_wrapper(component, coefficient):
         return component / coefficient
     except TypeError:
         return None
+
+
+def load_tab_file_into_data_portal(
+    data_portal,
+    filename,
+    index=None,
+    param=None,
+    select=None,
+):
+    """
+    :param data_portal: the Pyomo DataPortal to populate
+    :param filename: string, path to the tab-delimited input file
+    :param index: the Pyomo Set component the file's index columns populate;
+        None if the param is indexed by a set loaded elsewhere
+    :param param: a Pyomo Param component or a tuple/list of them, in the
+        order their columns appear in the file
+    :param select: optional tuple/list of column names to use, in index-then-
+        param order; defaults to every column in the file
+    :return: None (the DataPortal is modified in place)
+
+    Drop-in replacement for the "table"-format call
+
+        data_portal.load(filename=..., index=..., param=...)
+
+    that reads the file with pandas and assigns native Python dicts to the
+    DataPortal, bypassing Pyomo's data-command interpreter
+    (:code:`pyomo.dataportal.process_data`). That interpreter reconstructs an
+    AMPL-style :code:`param ... :=` token stream from the table and re-parses
+    it token by token, which dominates load time for the large
+    timepoint-indexed files and cannot represent infinite values.
+
+    The column convention matches Pyomo's: the trailing columns hold the
+    params, in the order given, and every column before them is part of the
+    index. As in Pyomo, an index row is added to the index Set even when a
+    param value on that row is missing ("." or empty), so that the Param's
+    default applies at that index.
+
+    Two deliberate differences from Pyomo's reader, both cases it cannot
+    handle at all:
+
+    * an infinite value loads as a float, where Pyomo returns the *string*
+      "inf" (which then fails the Param's domain validation) or raises
+      OverflowError on "9e999";
+    * an empty cell counts as missing, where Pyomo raises IndexError.
+
+    Note also that this reads strictly tab-delimited files -- which is what
+    GridPath writes -- while Pyomo's reader splits on runs of tabs *or*
+    spaces.
+    """
+    param_components = (
+        () if param is None else param if isinstance(param, (tuple, list)) else (param,)
+    )
+    param_names = [p.local_name for p in param_components]
+
+    columns = list(select) if select is not None else None
+    if columns is None:
+        columns = pd.read_csv(filename, sep="\t", nrows=0).columns.tolist()
+
+    n_index_columns = len(columns) - len(param_names)
+    if n_index_columns < 1:
+        raise ValueError(
+            f"{filename} has {len(columns)} column(s) but {len(param_names)} "
+            f"param(s) were requested; at least one index column is required."
+        )
+    index_columns = columns[:n_index_columns]
+    param_columns = columns[n_index_columns:]
+
+    # Index columns can be read with pandas' inferred (C-parsed) dtypes,
+    # which already match Pyomo's token conversion: an all-integer column
+    # such as timepoint loads as ints and a label column as strings. Param
+    # columns are read as raw text because Pyomo's int-vs-float rule is
+    # textual and the distinction is preserved in the model (see
+    # _tab_column_values).
+    df = pd.read_csv(
+        filename,
+        sep="\t",
+        usecols=columns,
+        dtype={c: str for c in param_columns},
+    )
+    df = df[columns]
+
+    if n_index_columns == 1:
+        keys = df[index_columns[0]].tolist()
+    else:
+        keys = list(zip(*(df[c].tolist() for c in index_columns)))
+
+    if index is not None:
+        data_portal[index.local_name] = {None: keys}
+
+    for name, column in zip(param_names, param_columns):
+        values = _tab_column_values(df[column])
+        data_portal[name] = {k: v for k, v in zip(keys, values) if v is not None}
+
+
+def _tab_column_values(column):
+    """
+    :param column: a pandas Series of the raw strings in one param column
+    :return: a list of Python values, with missing entries as None (never as
+        NaN, so that callers can drop them with an identity check)
+
+    Convert a tab-file param column exactly the way Pyomo's reader does, so
+    that switching a module to load_tab_file_into_data_portal cannot change
+    what lands in the model:
+
+    * a dot-free numeric token becomes an int and any other numeric token
+      becomes a float -- Pyomo's rule is textual, and the distinction
+      matters because Pyomo stores the value at the type given, so an int
+      loaded as a float would change what gets exported to results;
+    * any non-numeric token stays a string (some GridPath params take string
+      values, e.g. load_level_default's "undefined");
+    * the "." null sentinel and empty cells become None, which the caller
+      drops so that the Param's default applies at that index.
+
+    Note that values are *not* stripped of surrounding whitespace: Pyomo's
+    reader tokenizes on runs of tabs or spaces, so a padded value would not
+    load through it either.
+    """
+    missing = column.isna() | column.eq(".")
+    values = column.mask(missing)
+
+    # A column of labels (e.g. "undefined") needs no numeric conversion at
+    # all; checking the first non-null value is enough to tell, because a
+    # mixed column still goes down the numeric path below.
+    non_null = values[values.notna()]
+    if non_null.empty:
+        return [None] * len(column)
+    if (
+        pd.to_numeric(non_null.iloc[:1], errors="coerce").isna().all()
+        and pd.to_numeric(non_null, errors="coerce").isna().all()
+    ):
+        return [None if m else v for m, v in zip(missing.tolist(), values.tolist())]
+
+    numeric = pd.to_numeric(values, errors="coerce")
+    numeric_array = numeric.to_numpy(dtype=float, na_value=np.nan)
+
+    # Pyomo returns an int only for a dot-free numeric token whose value
+    # survives the round trip (it guards with `int(x) == x`), so infinities
+    # and non-integral exponent tokens such as "1e-3" stay floats
+    with np.errstate(invalid="ignore"):
+        integral = np.isfinite(numeric_array) & (numeric_array % 1 == 0)
+    as_int = (
+        numeric.notna().to_numpy()
+        & ~column.str.contains(".", regex=False).fillna(False).to_numpy()
+        & integral
+    )
+
+    out = numeric.tolist()
+    for i in np.flatnonzero(as_int):
+        out[i] = int(out[i])
+    # Non-numeric tokens keep their string value; missing entries become None
+    unconverted = np.flatnonzero(numeric.isna().to_numpy())
+    if len(unconverted):
+        raw = values.tolist()
+        missing_list = missing.tolist()
+        for i in unconverted:
+            out[i] = None if missing_list[i] else raw[i]
+    return out

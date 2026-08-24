@@ -23,7 +23,11 @@ from pyomo.environ import Set, Param, Any, NonNegativeReals, Expression, value
 
 from gridpath.auxiliary.db_interface import directories_to_db_values
 from gridpath.auxiliary.dynamic_components import load_balance_consumption_components
-from gridpath.common_functions import create_results_df, update_results_df
+from gridpath.common_functions import (
+    create_results_df,
+    load_tab_file_into_data_portal,
+    update_results_df,
+)
 from gridpath.project.operations.operational_types.common_functions import (
     write_tab_file_model_inputs,
 )
@@ -268,7 +272,12 @@ def load_model_data(
     :param stage:
     :return:
     """
-    data_portal.load(
+    # load_mw.tab is one of the largest input files (load zone x load
+    # component x timepoint), so it is read with pandas rather than through
+    # Pyomo's data-command interpreter; see
+    # load_tab_file_into_data_portal for the equivalence it maintains.
+    load_tab_file_into_data_portal(
+        data_portal=data_portal,
         filename=os.path.join(
             scenario_directory,
             weather_iteration,
