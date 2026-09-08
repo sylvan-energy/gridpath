@@ -39,9 +39,8 @@ from gridpath.common_functions import (
     none_dual_type_error_wrapper,
 )
 from gridpath.project.common_functions import (
-    check_if_boundary_type_and_last_timepoint,
-    check_boundary_type,
     check_if_boundary_type_and_first_timepoint,
+    determine_future_timepoint,
 )
 from gridpath.project.operations.operational_types.common_functions import (
     write_tab_file_model_inputs,
@@ -167,6 +166,7 @@ def add_model_components(
                     mod=mod,
                     dep_tmp=departure_tmp,
                     time_from_dep_tmp=transport_time,
+                    balancing_type=mod.water_system_balancing_type,
                 )
                 if arrival_tmp is not None:
                     wl_dep_arr_tmp.append((wl, departure_tmp, arrival_tmp))
@@ -277,6 +277,7 @@ def add_model_components(
                     mod,
                     tmp,
                     n_hours,
+                    balancing_type=mod.water_system_balancing_type,
                     keep_tmps=True,
                 )
                 for arr_tmp in dep_to_arr_tmps:
@@ -538,118 +539,6 @@ def add_model_components(
     m.Water_Link_Flow_Ramp_Constraint = Constraint(
         m.WATER_LINK_RAMP_LIMIT_DEP_ARR_TMPS, rule=water_link_flow_ramp_constraint_rule
     )
-
-
-def determine_future_timepoint(mod, dep_tmp, time_from_dep_tmp, keep_tmps=False):
-    """
-    USER WARNING: timepoint durations longer than the travel time may create
-    issues. You could also see issues if timepoints don't receive any flows
-    because of short durations. This functionality is new and not yet
-    extensively tested, so proceed with caution.
-
-    The result depends only on the arguments (not on which water link is
-    asking), so it is cached on the model instance: links sharing a
-    transport time would otherwise redo the same walk through the
-    timepoints for every (link, timepoint) pair.
-    """
-    cache = getattr(mod, "_gridpath_future_tmp_cache", None)
-    if cache is None:
-        cache = {}
-        setattr(mod, "_gridpath_future_tmp_cache", cache)
-    cache_key = (dep_tmp, time_from_dep_tmp, keep_tmps)
-    if cache_key in cache:
-        return cache[cache_key]
-
-    dep_to_arr_tmps_list = []
-    # If travel time is less than the hours in the departure timepoint,
-    # balancing happens within the departure timepoint
-    if time_from_dep_tmp < mod.hrs_in_tmp[dep_tmp]:
-        arr_tmp = dep_tmp
-        if keep_tmps:
-            dep_to_arr_tmps_list.append(arr_tmp)
-    # If this is the last timepoint of a linear horizon, there are no
-    # timepoints to check and we'll return 'tmp_outside_horizon'
-    elif check_if_boundary_type_and_last_timepoint(
-        mod=mod,
-        tmp=dep_tmp,
-        balancing_type=mod.water_system_balancing_type,
-        boundary_type="linear",
-    ):
-        arr_tmp = "tmp_outside_horizon"
-        if keep_tmps:
-            dep_to_arr_tmps_list.append(arr_tmp)
-    elif check_if_boundary_type_and_last_timepoint(
-        mod=mod,
-        tmp=dep_tmp,
-        balancing_type=mod.water_system_balancing_type,
-        boundary_type="linked",
-    ):
-        # TODO: add linked
-        arr_tmp = None
-    else:
-        # Otherwise, we check the following timepoints
-        # First we'll check the next timepoint of the starting timepoint and
-        # start with the duration of the starting timepoint
-        arr_tmp = mod.next_tmp[dep_tmp, mod.water_system_balancing_type]
-        dep_to_arr_tmps_list.append(arr_tmp)
-        hours_from_departure_tmp = mod.hrs_in_tmp[dep_tmp]
-        while hours_from_departure_tmp < time_from_dep_tmp:
-            # If we haven't exceeded the travel time yet, we move on to the next tmp
-            # In a 'linear' horizon setting, once we reach the last
-            # timepoint of the horizon, we set the arrival timepoint to
-            # "tmp_outside_horizon" and break out of the loop
-            if check_if_boundary_type_and_last_timepoint(
-                mod=mod,
-                tmp=arr_tmp,
-                balancing_type=mod.water_system_balancing_type,
-                boundary_type="linear",
-            ):
-                arr_tmp = "tmp_outside_horizon"
-                if keep_tmps:
-                    dep_to_arr_tmps_list.append(arr_tmp)
-                break
-            # In a 'circular' horizon setting, once we loop back to the
-            # departure timepoint again, we break out of the loop since there
-            # are no more timepoints to consider (we have already checked all
-            # horizon timepoints)
-            elif (
-                check_boundary_type(
-                    mod=mod,
-                    tmp=dep_tmp,
-                    balancing_type=mod.water_system_balancing_type,
-                    boundary_type="circular",
-                )
-                and arr_tmp == dep_tmp
-            ):
-                arr_tmp = "tmp_outside_horizon"
-                if keep_tmps:
-                    dep_to_arr_tmps_list.append(arr_tmp)
-                break
-            # TODO: only allow the first horizon of a subproblem to have
-            #  linked timepoints
-            # In a 'linked' horizon setting, once we reach the first
-            # timepoint of the horizon, we'll start adding the linked
-            # timepoints until we reach the target min time
-            elif check_if_boundary_type_and_last_timepoint(
-                mod=mod,
-                tmp=arr_tmp,
-                balancing_type=mod.water_system_balancing_type,
-                boundary_type="linked",
-            ):
-                # TODO: add linked
-                arr_tmp = None
-                break
-            # Otherwise, we move on to the next timepoint and will add that
-            # timepoint's duration to hours_from_departure_tmp
-            else:
-                hours_from_departure_tmp += mod.hrs_in_tmp[arr_tmp]
-                arr_tmp = mod.next_tmp[arr_tmp, mod.water_system_balancing_type]
-                if keep_tmps:
-                    dep_to_arr_tmps_list.append(arr_tmp)
-    result = dep_to_arr_tmps_list if keep_tmps else arr_tmp
-    cache[cache_key] = result
-
-    return result
 
 
 def load_model_data(

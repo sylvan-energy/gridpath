@@ -1,0 +1,4 @@
+project	timepoint	min_gross_power_fraction	max_gross_power_fraction
+Hydro_Simplified_Water	20200101	0.2	.
+Hydro_Simplified_Water	20200102	.	0.9
+Hydro_Simplified_Water	20200103	0.1	0.8

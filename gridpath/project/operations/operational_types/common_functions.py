@@ -617,6 +617,24 @@ BT_HRZ_INDEX_QUERY_PARAMS = {
 }
 
 
+# Horizon-indexed inputs on ANY balancing type (not just the project's own):
+# the data table carries a ``balancing_type`` column and joins directly to the
+# temporal scenario's balancing-type horizons
+ANY_BT_HRZ_INDEX_QUERY_PARAMS = {
+    "select_columns": "balancing_type, horizon",
+    "index_columns": "balancing_type, horizon",
+    "index_join_table": "inputs_temporal_horizon_timepoints",
+    "index_columns_join_table": "balancing_type_horizon, horizon",
+    "map_column_suffix": "_hrz_map_scenario_id",
+    "map_resolved_index_cte": BT_HRZ_INDEX_QUERY_PARAMS["map_resolved_index_cte"],
+    "map_select_columns": "resolved_index.balancing_type_horizon AS "
+    "balancing_type, resolved_index.horizon AS horizon",
+    "map_join_condition": "{table}.balancing_type = "
+    "resolved_index.balancing_type_horizon "
+    "AND {table}.horizon = resolved_index.data_horizon",
+}
+
+
 def get_prj_temporal_index_opr_inputs_from_db(
     subscenarios,
     weather_iteration,
@@ -928,10 +946,17 @@ def load_hydro_opchars(
     stage,
     op_type,
     projects,
+    budget_optional=False,
 ):
     """
     Load hydro operational data from hydro-specific input files
     Determine subset of project-horizons in hydro budgets file
+
+    With ``budget_optional`` (gen_hydro_simplified_water), the average power
+    fraction (energy budget) may be empty (written as "." in the .tab file):
+    such project-horizons get no budget constraint and are excluded from the
+    ``{OP_TYPE}_OPR_BT_HRZS_W_ENERGY_BUDGET`` set, which is only populated in
+    that mode. The min and max power fractions are always required.
 
     :param data_portal:
     :param scenario_directory:
@@ -943,6 +968,7 @@ def load_hydro_opchars(
     """
 
     project_bt_horizons = list()
+    project_bt_horizons_w_budget = list()
     avg = dict()
     min = dict()
     max = dict()
@@ -967,6 +993,7 @@ def load_hydro_opchars(
             "min_power_fraction",
             "max_power_fraction",
         ],
+        na_values=["."],
     )
     for row in zip(
         prj_hor_opchar_df["project"],
@@ -978,7 +1005,9 @@ def load_hydro_opchars(
     ):
         if row[0] in projects:
             project_bt_horizons.append((row[0], row[1], row[2]))
-            avg[(row[0], row[1], row[2])] = float(row[3])
+            if not (budget_optional and pd.isna(row[3])):
+                project_bt_horizons_w_budget.append((row[0], row[1], row[2]))
+                avg[(row[0], row[1], row[2])] = float(row[3])
             min[(row[0], row[1], row[2])] = float(row[4])
             max[(row[0], row[1], row[2])] = float(row[5])
 
@@ -986,6 +1015,10 @@ def load_hydro_opchars(
     data_portal.data()["{}_OPR_BT_HRZS".format(op_type.upper())] = {
         None: project_bt_horizons
     }
+    if budget_optional:
+        data_portal.data()["{}_OPR_BT_HRZS_W_ENERGY_BUDGET".format(op_type.upper())] = {
+            None: project_bt_horizons_w_budget
+        }
     data_portal.data()["{}_average_power_fraction".format(op_type)] = avg
     data_portal.data()["{}_min_power_fraction".format(op_type)] = min
     data_portal.data()["{}_max_power_fraction".format(op_type)] = max
@@ -1001,14 +1034,18 @@ def validate_hydro_opchars(
     stage,
     conn,
     op_type,
+    budget_optional=False,
 ):
     """
+    Validate the hydro opchars; the average power fraction is only required
+    when the operational type does not treat the budget as optional.
 
     :param subscenarios:
     :param subproblem:
     :param stage:
     :param conn:
     :param op_type:
+    :param budget_optional:
     :return:
     """
 
@@ -1031,7 +1068,11 @@ def validate_hydro_opchars(
     df = cursor_to_df(hydro_chars)
     value_cols = ["min_power_fraction", "average_power_fraction", "max_power_fraction"]
 
-    # Check for missing inputs
+    # Check for missing inputs; the average power fraction (energy budget) is
+    # only required if the operational type does not treat it as optional
+    required_cols = (
+        ["min_power_fraction", "max_power_fraction"] if budget_optional else value_cols
+    )
     write_validation_to_database(
         conn=conn,
         scenario_id=scenario_id,
@@ -1043,7 +1084,7 @@ def validate_hydro_opchars(
         gridpath_module=__name__,
         db_table="inputs_project_hydro_operational_chars",
         severity="High",
-        errors=validate_missing_inputs(df, value_cols, ["project", "horizon"]),
+        errors=validate_missing_inputs(df, required_cols, ["project", "horizon"]),
     )
 
     # Check for sign (should be percent fraction)
@@ -1079,6 +1120,532 @@ def validate_hydro_opchars(
     )
 
     return hydro_opchar_fraction_error
+
+
+def load_hydro_bt_hrz_energy_bounds(
+    data_portal,
+    scenario_directory,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    op_type,
+    projects,
+):
+    """
+    Load the optional min/max horizon energy bounds (average gross power
+    fractions over a balancing-type horizon of any balancing type) from
+    hydro_bt_hrz_energy_bounds.tab. A missing file or an empty cell (".")
+    means no bound; the bounds populate the
+    ``{OP_TYPE}_BT_HRZS_W_MIN_ENERGY_BOUND`` / ``_MAX_ENERGY_BOUND`` sets and
+    the ``{op_type}_min/max_average_gross_power_fraction`` params.
+    """
+    min_key = "{}_BT_HRZS_W_MIN_ENERGY_BOUND".format(op_type.upper())
+    max_key = "{}_BT_HRZS_W_MAX_ENERGY_BOUND".format(op_type.upper())
+    min_param = "{}_min_average_gross_power_fraction".format(op_type)
+    max_param = "{}_max_average_gross_power_fraction".format(op_type)
+
+    min_bt_hrzs, max_bt_hrzs = list(), list()
+    min_frac, max_frac = dict(), dict()
+
+    fname = os.path.join(
+        scenario_directory,
+        weather_iteration,
+        hydro_iteration,
+        availability_iteration,
+        subproblem,
+        stage,
+        "inputs",
+        "hydro_bt_hrz_energy_bounds.tab",
+    )
+    if os.path.exists(fname):
+        df = pd.read_csv(
+            fname,
+            sep="\t",
+            usecols=[
+                "project",
+                "balancing_type",
+                "horizon",
+                "min_average_gross_power_fraction",
+                "max_average_gross_power_fraction",
+            ],
+            na_values=["."],
+        )
+        for prj, bt, hrz, min_val, max_val in zip(
+            df["project"],
+            df["balancing_type"],
+            df["horizon"],
+            df["min_average_gross_power_fraction"],
+            df["max_average_gross_power_fraction"],
+        ):
+            if prj not in projects:
+                continue
+            if not pd.isna(min_val):
+                min_bt_hrzs.append((prj, bt, hrz))
+                min_frac[(prj, bt, hrz)] = float(min_val)
+            if not pd.isna(max_val):
+                max_bt_hrzs.append((prj, bt, hrz))
+                max_frac[(prj, bt, hrz)] = float(max_val)
+
+    data_portal.data()[min_key] = {None: min_bt_hrzs}
+    data_portal.data()[max_key] = {None: max_bt_hrzs}
+    data_portal.data()[min_param] = min_frac
+    data_portal.data()[max_param] = max_frac
+
+
+def load_hydro_tmp_power_bounds(
+    data_portal,
+    scenario_directory,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    op_type,
+    projects,
+):
+    """
+    Load the optional per-timepoint min/max gross power bounds (fractions of
+    available capacity) from hydro_tmp_power_bounds.tab. A missing file or an
+    empty cell (".") means no bound; the bounds populate the
+    ``{OP_TYPE}_OPR_TMPS_W_MIN_POWER_BOUND`` / ``_MAX_POWER_BOUND`` sets and
+    the ``{op_type}_min/max_gross_power_fraction`` params.
+    """
+    min_key = "{}_OPR_TMPS_W_MIN_POWER_BOUND".format(op_type.upper())
+    max_key = "{}_OPR_TMPS_W_MAX_POWER_BOUND".format(op_type.upper())
+    min_param = "{}_min_gross_power_fraction".format(op_type)
+    max_param = "{}_max_gross_power_fraction".format(op_type)
+
+    min_tmps, max_tmps = list(), list()
+    min_frac, max_frac = dict(), dict()
+
+    fname = os.path.join(
+        scenario_directory,
+        weather_iteration,
+        hydro_iteration,
+        availability_iteration,
+        subproblem,
+        stage,
+        "inputs",
+        "hydro_tmp_power_bounds.tab",
+    )
+    if os.path.exists(fname):
+        df = pd.read_csv(
+            fname,
+            sep="\t",
+            usecols=[
+                "project",
+                "timepoint",
+                "min_gross_power_fraction",
+                "max_gross_power_fraction",
+            ],
+            na_values=["."],
+        )
+        for prj, tmp, min_val, max_val in zip(
+            df["project"],
+            df["timepoint"],
+            df["min_gross_power_fraction"],
+            df["max_gross_power_fraction"],
+        ):
+            if prj not in projects:
+                continue
+            if not pd.isna(min_val):
+                min_tmps.append((prj, tmp))
+                min_frac[(prj, tmp)] = float(min_val)
+            if not pd.isna(max_val):
+                max_tmps.append((prj, tmp))
+                max_frac[(prj, tmp)] = float(max_val)
+
+    data_portal.data()[min_key] = {None: min_tmps}
+    data_portal.data()[max_key] = {None: max_tmps}
+    data_portal.data()[min_param] = min_frac
+    data_portal.data()[max_param] = max_frac
+
+
+def validate_hydro_tmp_power_bounds(
+    scenario_id,
+    subscenarios,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    conn,
+    op_type,
+):
+    """
+    Validate the optional per-timepoint power bounds: fractions should be
+    within [0, 1] (warning only) and min <= max where both are given.
+    """
+    bounds = get_prj_temporal_index_opr_inputs_from_db(
+        subscenarios=subscenarios,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem=subproblem,
+        stage=stage,
+        conn=conn,
+        op_type=op_type,
+        table="inputs_project_hydro_tmp_power_bounds",
+        subscenario_id_column="hydro_tmp_power_bounds_scenario_id",
+        data_column="min_gross_power_fraction, max_gross_power_fraction",
+        opr_index_dict=TIMEPOINT_INDEX_QUERY_PARAMS,
+    )
+    df = cursor_to_df(bounds)
+    if df.empty:
+        return False
+    value_cols = ["min_gross_power_fraction", "max_gross_power_fraction"]
+
+    fraction_error = write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_tmp_power_bounds",
+        severity="Low",
+        errors=validate_values(df, value_cols, min=0, max=1),
+    )
+
+    write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_tmp_power_bounds",
+        severity="Mid",
+        errors=validate_column_monotonicity(
+            df=df, cols=value_cols, idx_col=["project", "timepoint"]
+        ),
+    )
+
+    return fraction_error
+
+
+HYDRO_ENERGY_STORAGE_COLUMNS = [
+    "inflow_energy_mw",
+    "min_stored_energy_mwh",
+    "max_stored_energy_mwh",
+    "starting_stored_energy_mwh",
+    "ending_stored_energy_mwh",
+]
+
+
+def load_hydro_energy_storage(
+    data_portal,
+    scenario_directory,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    op_type,
+    projects,
+):
+    """
+    Load the optional energy-storage state inputs from hydro_energy_storage.tab
+    (a missing file means no project tracks stored energy). Populates the
+    ``{OP_TYPE}_STORAGE_OPR_TMPS`` set and the ``{op_type}_inflow_energy_mw``
+    (required), ``_min/_max_stored_energy_mwh`` (empty = default) and the
+    sparse ``_starting/_ending_stored_energy_mwh`` params ("." = not set).
+    """
+    key = "{}_STORAGE_OPR_TMPS".format(op_type.upper())
+    params = {col: "{}_{}".format(op_type, col) for col in HYDRO_ENERGY_STORAGE_COLUMNS}
+    index = list()
+    values = {col: dict() for col in HYDRO_ENERGY_STORAGE_COLUMNS}
+
+    fname = os.path.join(
+        scenario_directory,
+        weather_iteration,
+        hydro_iteration,
+        availability_iteration,
+        subproblem,
+        stage,
+        "inputs",
+        "hydro_energy_storage.tab",
+    )
+    if os.path.exists(fname):
+        df = pd.read_csv(
+            fname,
+            sep="\t",
+            usecols=["project", "timepoint"] + HYDRO_ENERGY_STORAGE_COLUMNS,
+            na_values=["."],
+        )
+        for row in df.itertuples(index=False):
+            if row.project not in projects:
+                continue
+            index.append((row.project, row.timepoint))
+            for col in HYDRO_ENERGY_STORAGE_COLUMNS:
+                val = getattr(row, col)
+                if not pd.isna(val):
+                    values[col][(row.project, row.timepoint)] = float(val)
+
+    data_portal.data()[key] = {None: index}
+    for col in HYDRO_ENERGY_STORAGE_COLUMNS:
+        data_portal.data()[params[col]] = values[col]
+
+
+def validate_hydro_energy_storage(
+    scenario_id,
+    subscenarios,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    conn,
+    op_type,
+):
+    """
+    Validate the optional energy-storage state inputs: all values must be
+    non-negative and min_stored_energy_mwh <= max_stored_energy_mwh where
+    both are given.
+    """
+    storage = get_prj_temporal_index_opr_inputs_from_db(
+        subscenarios=subscenarios,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem=subproblem,
+        stage=stage,
+        conn=conn,
+        op_type=op_type,
+        table="inputs_project_hydro_energy_storage",
+        subscenario_id_column="hydro_energy_storage_scenario_id",
+        data_column=", ".join(HYDRO_ENERGY_STORAGE_COLUMNS),
+        opr_index_dict=TIMEPOINT_INDEX_QUERY_PARAMS,
+    )
+    df = cursor_to_df(storage)
+    if df.empty:
+        return
+    write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_energy_storage",
+        severity="Mid",
+        errors=validate_values(df, HYDRO_ENERGY_STORAGE_COLUMNS, min=0),
+    )
+    write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_energy_storage",
+        severity="Mid",
+        errors=validate_column_monotonicity(
+            df=df,
+            cols=["min_stored_energy_mwh", "max_stored_energy_mwh"],
+            idx_col=["project", "timepoint"],
+        ),
+    )
+
+
+def validate_hydro_bt_hrz_energy_bounds(
+    scenario_id,
+    subscenarios,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    conn,
+    op_type,
+):
+    """
+    Validate the optional horizon energy bounds: fractions should be within
+    [0, 1] (warning only, like the hydro opchars) and min <= max where both
+    are given.
+    """
+    bounds = get_prj_temporal_index_opr_inputs_from_db(
+        subscenarios=subscenarios,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem=subproblem,
+        stage=stage,
+        conn=conn,
+        op_type=op_type,
+        table="inputs_project_hydro_bt_hrz_energy_bounds",
+        subscenario_id_column="hydro_bt_hrz_energy_bounds_scenario_id",
+        data_column="min_average_gross_power_fraction, "
+        "max_average_gross_power_fraction",
+        opr_index_dict=ANY_BT_HRZ_INDEX_QUERY_PARAMS,
+    )
+    df = cursor_to_df(bounds)
+    if df.empty:
+        return False
+    value_cols = [
+        "min_average_gross_power_fraction",
+        "max_average_gross_power_fraction",
+    ]
+
+    fraction_error = write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_bt_hrz_energy_bounds",
+        severity="Low",
+        errors=validate_values(df, value_cols, min=0, max=1),
+    )
+
+    write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_bt_hrz_energy_bounds",
+        severity="Mid",
+        errors=validate_column_monotonicity(
+            df=df, cols=value_cols, idx_col=["project", "balancing_type", "horizon"]
+        ),
+    )
+
+    return fraction_error
+
+
+def get_hydro_ramp_limit_inputs_from_db(subscenarios, subproblem, stage, conn, op_type):
+    """
+    The windowed ramp limits of the *op_type* projects in the portfolio:
+    (project, ramp_limit_name, ramp_limit_up_or_down, ramp_limit_n_hours)
+    and their per-balancing-type-horizon allowed gross power deltas, the
+    latter restricted to the subproblem-stage's balancing-type horizons.
+    """
+    project_filter = f"""
+        WHERE project IN (
+            SELECT project FROM inputs_project_portfolios
+            WHERE project_portfolio_scenario_id =
+            {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+        )
+        AND (project, hydro_ramp_limit_scenario_id) IN (
+            SELECT project, hydro_ramp_limit_scenario_id
+            FROM inputs_project_operational_chars
+            WHERE project_operational_chars_scenario_id =
+            {subscenarios.PROJECT_OPERATIONAL_CHARS_SCENARIO_ID}
+            AND operational_type = '{op_type}'
+        )
+    """
+    ramp_limits = conn.cursor().execute(f"""
+        SELECT project, ramp_limit_name, ramp_limit_up_or_down,
+            ramp_limit_n_hours
+        FROM inputs_project_hydro_ramp_limits
+        {project_filter}
+        ;""")
+    ramp_limit_values = conn.cursor().execute(f"""
+        SELECT project, ramp_limit_name, balancing_type, horizon,
+            allowed_gross_power_delta_mw
+        FROM inputs_project_hydro_ramp_limit_bt_hrz_values
+        {project_filter}
+        AND (balancing_type, horizon) IN (
+            SELECT DISTINCT balancing_type_horizon, horizon
+            FROM inputs_temporal_horizon_timepoints
+            WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}
+            AND subproblem_id = {subproblem}
+            AND stage_id = {stage}
+        )
+        ;""")
+
+    return ramp_limits, ramp_limit_values
+
+
+def validate_hydro_ramp_limits(
+    scenario_id,
+    subscenarios,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    conn,
+    op_type,
+):
+    """
+    Validate the optional windowed ramp limits: direction must be 1 (up) or
+    -1 (down), the window must be positive, allowed deltas non-negative, and
+    every value row must belong to a defined ramp limit.
+    """
+    ramp_limits, ramp_limit_values = get_hydro_ramp_limit_inputs_from_db(
+        subscenarios, subproblem, stage, conn, op_type
+    )
+    limits_df = cursor_to_df(ramp_limits)
+    values_df = cursor_to_df(ramp_limit_values)
+    if limits_df.empty and values_df.empty:
+        return
+
+    errors = []
+    if not limits_df.empty:
+        bad_direction = limits_df[~limits_df["ramp_limit_up_or_down"].isin([1, -1])]
+        if not bad_direction.empty:
+            errors.append(
+                "ramp_limit_up_or_down must be 1 (up) or -1 (down) for "
+                "(project, ramp_limit_name): "
+                f"{list(zip(bad_direction['project'], bad_direction['ramp_limit_name']))}"
+            )
+        bad_window = limits_df[~(limits_df["ramp_limit_n_hours"] > 0)]
+        if not bad_window.empty:
+            errors.append(
+                "ramp_limit_n_hours must be positive for (project, ramp_limit_name): "
+                f"{list(zip(bad_window['project'], bad_window['ramp_limit_name']))}"
+            )
+    if not values_df.empty:
+        bad_delta = values_df[values_df["allowed_gross_power_delta_mw"] < 0]
+        if not bad_delta.empty:
+            errors.append(
+                "allowed_gross_power_delta_mw must be non-negative for (project, "
+                "ramp_limit_name, balancing_type, horizon): "
+                f"{list(zip(bad_delta['project'], bad_delta['ramp_limit_name'], bad_delta['balancing_type'], bad_delta['horizon']))}"
+            )
+        defined = set(zip(limits_df["project"], limits_df["ramp_limit_name"]))
+        orphan = sorted(
+            k
+            for k in set(zip(values_df["project"], values_df["ramp_limit_name"]))
+            if k not in defined
+        )
+        if orphan:
+            errors.append(
+                "Ramp limit values given for (project, ramp_limit_name) with no "
+                f"ramp limit definition: {orphan}"
+            )
+
+    write_validation_to_database(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem_id=subproblem,
+        stage_id=stage,
+        gridpath_module=__name__,
+        db_table="inputs_project_hydro_ramp_limits",
+        severity="High",
+        errors=errors,
+    )
 
 
 def load_startup_chars(
@@ -1239,6 +1806,16 @@ def get_optype_inputs_from_db(scenario_id, subscenarios, conn, op_type):
         "losses_factor_in_energy_target",
         "losses_factor_curtailment",
         "upward_reserves_to_soc_depletion",
+        "allow_hydro_tmp_min_power_violation",
+        "hydro_tmp_min_power_violation_penalty_per_mwh",
+        "allow_hydro_tmp_max_power_violation",
+        "hydro_tmp_max_power_violation_penalty_per_mwh",
+        "allow_hydro_hrz_min_energy_violation",
+        "hydro_hrz_min_energy_violation_penalty_per_mwh",
+        "allow_hydro_hrz_max_energy_violation",
+        "hydro_hrz_max_energy_violation_penalty_per_mwh",
+        "allow_hydro_energy_budget_violation",
+        "hydro_energy_budget_violation_penalty_per_mwh",
     ]
 
     sql = """SELECT {}

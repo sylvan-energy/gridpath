@@ -1,0 +1,6 @@
+project	timepoint	inflow_energy_mw	min_stored_energy_mwh	max_stored_energy_mwh	starting_stored_energy_mwh	ending_stored_energy_mwh
+Hydro_Simplified_Water	20200101	3	.	10	.	.
+Hydro_Simplified_Water	20200102	3.5	1	10	.	.
+Hydro_Simplified_Water	20200103	2	.	.	.	.
+Hydro_Simplified_Water	20200201	4	.	12	6	.
+Hydro_Simplified_Water	20200202	4	.	12	.	5

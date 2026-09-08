@@ -138,6 +138,7 @@ class TestExogenousAvailabilityType(unittest.TestCase):
                 "Fuel_Prod_New",
                 "DAC",
                 "Flex_Load",
+                "Hydro_Simplified_Water",
                 "Hydro_System_Gen1",
                 "Energy_Spec",
                 "Energy_Hrz_Shaping",

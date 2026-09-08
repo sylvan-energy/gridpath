@@ -164,6 +164,7 @@ def add_model_components(
             "gen_commit_lin",
             "gen_hydro",
             "gen_hydro_must_take",
+            "gen_hydro_simplified_water",
             "gen_must_run",
             "gen_simple",
             "gen_var",

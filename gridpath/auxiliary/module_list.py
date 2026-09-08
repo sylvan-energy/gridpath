@@ -254,6 +254,7 @@ def all_modules_list():
         "objective.project.aggregate_prm_group_costs",
         "objective.project.aggregate_operational_costs",
         "objective.project.aggregate_operational_tuning_costs",
+        "objective.project.aggregate_hydro_violation_penalty_costs",
         "objective.transmission.aggregate_capacity_costs",
         "objective.transmission.aggregate_hurdle_costs",
         "objective.transmission.aggregate_tx_tuning_costs",

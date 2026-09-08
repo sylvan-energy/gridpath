@@ -1,0 +1,5 @@
+project	ramp_limit_name	balancing_type	horizon	allowed_gross_power_delta_mw
+Hydro_Simplified_Water	1hour_down	day	202001	1.5
+Hydro_Simplified_Water	3hour_up	day	202001	2
+Hydro_Simplified_Water	3hour_up	day	202002	2.5
+Hydro_Simplified_Water	1hour_down	day	202002	.

@@ -248,6 +248,10 @@ gridpath.project.capacity.operational_types.gen_hydro_must_take
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. automodule:: gridpath.project.operations.operational_types.gen_hydro_must_take.add_model_components
 
+gridpath.project.capacity.operational_types.gen_hydro_simplified_water
+----------------------------------------------------------------------
+.. automodule:: gridpath.project.operations.operational_types.gen_hydro_simplified_water.add_model_components
+
 gridpath.project.capacity.operational_types.gen_var
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. automodule:: gridpath.project.operations.operational_types.gen_var.add_model_components
@@ -310,6 +314,11 @@ gridpath.objective.project.aggregate_capacity_costs
 gridpath.objective.project.aggregate_operational_costs
 ------------------------------------------------------
 .. automodule:: gridpath.objective.project.aggregate_operational_costs
+    :members: add_model_components
+
+gridpath.objective.project.aggregate_hydro_violation_penalty_costs
+------------------------------------------------------------------
+.. automodule:: gridpath.objective.project.aggregate_hydro_violation_penalty_costs
     :members: add_model_components
 
 gridpath.objective.system.aggregate_load_balance_penalties

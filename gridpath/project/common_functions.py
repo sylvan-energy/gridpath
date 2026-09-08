@@ -14,6 +14,7 @@
 
 """ """
 
+from pyomo.environ import value
 import csv
 import os.path
 import pandas as pd
@@ -185,3 +186,126 @@ def append_to_input_file(
     with open(os.path.join(inputs_directory, input_file), "w", newline="") as f_out:
         writer = csv.writer(f_out, delimiter="\t", lineterminator="\n")
         writer.writerows(new_rows)
+
+
+def determine_future_timepoint(
+    mod, dep_tmp, time_from_dep_tmp, balancing_type, keep_tmps=False
+):
+    """
+    USER WARNING: timepoint durations longer than the travel time may create
+    issues. You could also see issues if timepoints don't receive any flows
+    because of short durations. This functionality is new and not yet
+    extensively tested, so proceed with caution.
+
+    Walk forward from dep_tmp along the horizons of *balancing_type* until
+    time_from_dep_tmp hours have elapsed; return the arrival timepoint (or,
+    with keep_tmps, every timepoint passed through). Shared by the water
+    system's link travel times / flow ramp limits (with the water system's
+    balancing type) and the gen_hydro windowed ramp limits (with the
+    project's balancing type).
+
+    The result depends only on the arguments (not on which link or project
+    is asking), so it is cached on the model instance: entities sharing a
+    window length would otherwise redo the same walk through the timepoints
+    for every (entity, timepoint) pair.
+    """
+    cache = getattr(mod, "_gridpath_future_tmp_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(mod, "_gridpath_future_tmp_cache", cache)
+    # The water system passes its balancing type as a scalar Param
+    balancing_type = value(balancing_type)
+    cache_key = (dep_tmp, time_from_dep_tmp, balancing_type, keep_tmps)
+    if cache_key in cache:
+        return cache[cache_key]
+
+    dep_to_arr_tmps_list = []
+    # If travel time is less than the hours in the departure timepoint,
+    # balancing happens within the departure timepoint
+    if time_from_dep_tmp < mod.hrs_in_tmp[dep_tmp]:
+        arr_tmp = dep_tmp
+        if keep_tmps:
+            dep_to_arr_tmps_list.append(arr_tmp)
+    # If this is the last timepoint of a linear horizon, there are no
+    # timepoints to check and we'll return 'tmp_outside_horizon'
+    elif check_if_boundary_type_and_last_timepoint(
+        mod=mod,
+        tmp=dep_tmp,
+        balancing_type=balancing_type,
+        boundary_type="linear",
+    ):
+        arr_tmp = "tmp_outside_horizon"
+        if keep_tmps:
+            dep_to_arr_tmps_list.append(arr_tmp)
+    elif check_if_boundary_type_and_last_timepoint(
+        mod=mod,
+        tmp=dep_tmp,
+        balancing_type=balancing_type,
+        boundary_type="linked",
+    ):
+        # TODO: add linked
+        arr_tmp = None
+    else:
+        # Otherwise, we check the following timepoints
+        # First we'll check the next timepoint of the starting timepoint and
+        # start with the duration of the starting timepoint
+        arr_tmp = mod.next_tmp[dep_tmp, balancing_type]
+        dep_to_arr_tmps_list.append(arr_tmp)
+        hours_from_departure_tmp = mod.hrs_in_tmp[dep_tmp]
+        while hours_from_departure_tmp < time_from_dep_tmp:
+            # If we haven't exceeded the travel time yet, we move on to the next tmp
+            # In a 'linear' horizon setting, once we reach the last
+            # timepoint of the horizon, we set the arrival timepoint to
+            # "tmp_outside_horizon" and break out of the loop
+            if check_if_boundary_type_and_last_timepoint(
+                mod=mod,
+                tmp=arr_tmp,
+                balancing_type=balancing_type,
+                boundary_type="linear",
+            ):
+                arr_tmp = "tmp_outside_horizon"
+                if keep_tmps:
+                    dep_to_arr_tmps_list.append(arr_tmp)
+                break
+            # In a 'circular' horizon setting, once we loop back to the
+            # departure timepoint again, we break out of the loop since there
+            # are no more timepoints to consider (we have already checked all
+            # horizon timepoints)
+            elif (
+                check_boundary_type(
+                    mod=mod,
+                    tmp=dep_tmp,
+                    balancing_type=balancing_type,
+                    boundary_type="circular",
+                )
+                and arr_tmp == dep_tmp
+            ):
+                arr_tmp = "tmp_outside_horizon"
+                if keep_tmps:
+                    dep_to_arr_tmps_list.append(arr_tmp)
+                break
+            # TODO: only allow the first horizon of a subproblem to have
+            #  linked timepoints
+            # In a 'linked' horizon setting, once we reach the first
+            # timepoint of the horizon, we'll start adding the linked
+            # timepoints until we reach the target min time
+            elif check_if_boundary_type_and_last_timepoint(
+                mod=mod,
+                tmp=arr_tmp,
+                balancing_type=balancing_type,
+                boundary_type="linked",
+            ):
+                # TODO: add linked
+                arr_tmp = None
+                break
+            # Otherwise, we move on to the next timepoint and will add that
+            # timepoint's duration to hours_from_departure_tmp
+            else:
+                hours_from_departure_tmp += mod.hrs_in_tmp[arr_tmp]
+                arr_tmp = mod.next_tmp[arr_tmp, balancing_type]
+                if keep_tmps:
+                    dep_to_arr_tmps_list.append(arr_tmp)
+    result = dep_to_arr_tmps_list if keep_tmps else arr_tmp
+    cache[cache_key] = result
+
+    return result

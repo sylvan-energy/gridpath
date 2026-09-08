@@ -1,0 +1,3 @@
+project	timepoint	inflow_energy_mw	min_stored_energy_mwh	max_stored_energy_mwh	starting_stored_energy_mwh	ending_stored_energy_mwh
+Hydro	20200101	5.0	.	0.5	.	.
+Hydro	20200102	1.0	.	0.5	.	.

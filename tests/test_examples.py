@@ -386,6 +386,79 @@ class TestExamples(unittest.TestCase):
         scenario_name = "test_w_hydro"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_test_w_hydro_energy_storage(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_energy_storage" example: the gen_hydro_simplified_water
+        project tracks a stored-energy state (inflow 5 MW then 1 MW, 0.5 MWh
+        of storage) instead of an energy budget
+        :return:
+        """
+        scenario_name = "test_w_hydro_energy_storage"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_no_budget(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_no_budget" example: the gen_hydro project has min/max
+        power fractions but no energy budget (empty average_power_fraction)
+        :return:
+        """
+        scenario_name = "test_w_hydro_no_budget"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_energy_bounds(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_energy_bounds" example: no energy budget, but a
+        binding maximum horizon energy bound (max average gross power
+        fraction 0.6 on the daily horizon, below the 0.75 the unconstrained
+        dispatch chooses) plus a slack minimum (0.55)
+        :return:
+        """
+        scenario_name = "test_w_hydro_energy_bounds"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_tmp_power_bounds(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_tmp_power_bounds" example: no energy budget, but
+        per-timepoint gross power bounds: a 0.9 min in the first timepoint
+        (5.4 MW, met by extra output that is curtailed for free) and a 0.7
+        max in the second (4.2 MW, binding against the 5 MW the unconstrained
+        dispatch chooses and displacing gas, so it costs money)
+        :return:
+        """
+        scenario_name = "test_w_hydro_tmp_power_bounds"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_windowed_ramp_limits(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_windowed_ramp_limits" example: no energy budget, a max
+        gross power of 0.7 in the first timepoint (4.2 MW), and a windowed
+        (1-hour) upward ramp limit of 0.5 MW on gross power, which together
+        cap the second timepoint at 4.7 MW instead of the 5 MW the
+        unconstrained dispatch chooses (without the cap, the ramp limit
+        would be met for free by curtailing more in the first timepoint)
+        :return:
+        """
+        scenario_name = "test_w_hydro_windowed_ramp_limits"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_tmp_power_bounds_w_violation(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_tmp_power_bounds_w_violation" example: as
+        test_w_hydro_tmp_power_bounds, but the maximum gross power bound may
+        be violated at a penalty cheaper than the gas it displaces, so the
+        second timepoint returns to its unconstrained 5 MW and the penalty
+        on the 0.8 MW violation is paid instead
+        :return:
+        """
+        scenario_name = "test_w_hydro_tmp_power_bounds_w_violation"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_w_storage(self):
         """
         Check validation and objective function value of "test_w_storage" example

@@ -1,0 +1,2 @@
+ramp_limit_name,balancing_type,horizon,allowed_gross_power_delta_mw
+1hour_up,day,202001,0.5

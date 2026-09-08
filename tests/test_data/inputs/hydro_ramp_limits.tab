@@ -1,0 +1,3 @@
+project	ramp_limit_name	ramp_limit_up_or_down	ramp_limit_n_hours
+Hydro_Simplified_Water	1hour_down	-1	1
+Hydro_Simplified_Water	3hour_up	1	3

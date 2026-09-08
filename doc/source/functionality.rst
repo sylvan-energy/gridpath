@@ -397,6 +397,11 @@ Non-Curtailable Hydro Generation (*gen_hydro_must_take*)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. automodule:: gridpath.project.operations.operational_types.gen_hydro_must_take
 
+Simplified Water-System Hydro Generation (*gen_hydro_simplified_water*)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. automodule:: gridpath.project.operations.operational_types.gen_hydro_simplified_water
+
 Curtailable Variable Generation (*gen_var*)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 .. automodule:: gridpath.project.operations.operational_types.gen_var

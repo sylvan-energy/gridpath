@@ -2162,6 +2162,25 @@ CREATE TABLE inputs_project_operational_chars
     curtailment_cost_scenario_id                          INTEGER,
     hydro_operational_chars_scenario_id                   INTEGER, -- determines hydro MWa, min, max
     hydro_operational_chars_hrz_map_scenario_id           INTEGER, -- optional horizon map for hydro opchars
+    hydro_tmp_power_bounds_scenario_id                    INTEGER, -- optional min/max hydro gross power by timepoint
+    hydro_tmp_power_bounds_tmp_map_scenario_id            INTEGER, -- optional timepoint map for hydro tmp power bounds
+    hydro_bt_hrz_energy_bounds_scenario_id                INTEGER, -- optional min/max hydro energy by bt-horizon (any balancing type)
+    hydro_bt_hrz_energy_bounds_hrz_map_scenario_id        INTEGER, -- optional horizon map for hydro energy bounds
+    hydro_ramp_limit_scenario_id                          INTEGER, -- optional windowed ramp limits on hydro gross power
+    hydro_energy_storage_scenario_id                      INTEGER, -- optional energy-storage state (inflow energy, stored-energy bounds/targets)
+    hydro_energy_storage_tmp_map_scenario_id              INTEGER, -- optional timepoint map for hydro energy storage
+    -- optional violation slacks for the gen_hydro bounds/budget (leave
+    -- NULL/0 for hard constraints); penalties are per MWh of violation
+    allow_hydro_tmp_min_power_violation                   INTEGER,
+    hydro_tmp_min_power_violation_penalty_per_mwh         FLOAT,
+    allow_hydro_tmp_max_power_violation                   INTEGER,
+    hydro_tmp_max_power_violation_penalty_per_mwh         FLOAT,
+    allow_hydro_hrz_min_energy_violation                  INTEGER,
+    hydro_hrz_min_energy_violation_penalty_per_mwh        FLOAT,
+    allow_hydro_hrz_max_energy_violation                  INTEGER,
+    hydro_hrz_max_energy_violation_penalty_per_mwh        FLOAT,
+    allow_hydro_energy_budget_violation                   INTEGER,
+    hydro_energy_budget_violation_penalty_per_mwh         FLOAT,
     energy_profile_scenario_id                            INTEGER,
     energy_profile_tmp_map_scenario_id                    INTEGER, -- optional timepoint map for energy profiles
     energy_hrz_shaping_scenario_id                        INTEGER,
@@ -2245,6 +2264,18 @@ CREATE TABLE inputs_project_operational_chars
     FOREIGN KEY (project, hydro_operational_chars_scenario_id) REFERENCES
         subscenarios_project_hydro_operational_chars
             (project, hydro_operational_chars_scenario_id),
+    FOREIGN KEY (project, hydro_tmp_power_bounds_scenario_id) REFERENCES
+        subscenarios_project_hydro_tmp_power_bounds
+            (project, hydro_tmp_power_bounds_scenario_id),
+    FOREIGN KEY (project, hydro_bt_hrz_energy_bounds_scenario_id) REFERENCES
+        subscenarios_project_hydro_bt_hrz_energy_bounds
+            (project, hydro_bt_hrz_energy_bounds_scenario_id),
+    FOREIGN KEY (project, hydro_ramp_limit_scenario_id) REFERENCES
+        subscenarios_project_hydro_ramp_limits
+            (project, hydro_ramp_limit_scenario_id),
+    FOREIGN KEY (project, hydro_energy_storage_scenario_id) REFERENCES
+        subscenarios_project_hydro_energy_storage
+            (project, hydro_energy_storage_scenario_id),
     FOREIGN KEY (project, energy_profile_scenario_id) REFERENCES
         subscenarios_project_energy_profiles
             (project, energy_profile_scenario_id),
@@ -2299,6 +2330,15 @@ CREATE TABLE inputs_project_operational_chars
     FOREIGN KEY (hydro_operational_chars_hrz_map_scenario_id) REFERENCES
         subscenarios_project_opchar_horizon_map
             (opchar_horizon_map_scenario_id),
+    FOREIGN KEY (hydro_bt_hrz_energy_bounds_hrz_map_scenario_id) REFERENCES
+        subscenarios_project_opchar_horizon_map
+            (opchar_horizon_map_scenario_id),
+    FOREIGN KEY (hydro_tmp_power_bounds_tmp_map_scenario_id) REFERENCES
+        subscenarios_project_opchar_timepoint_map
+            (opchar_timepoint_map_scenario_id),
+    FOREIGN KEY (hydro_energy_storage_tmp_map_scenario_id) REFERENCES
+        subscenarios_project_opchar_timepoint_map
+            (opchar_timepoint_map_scenario_id),
     FOREIGN KEY (energy_hrz_shaping_hrz_map_scenario_id) REFERENCES
         subscenarios_project_opchar_horizon_map
             (opchar_horizon_map_scenario_id),
@@ -2694,6 +2734,195 @@ CREATE TABLE inputs_project_hydro_operational_chars_iterations
     varies_by_weather_iteration         INTEGER,
     varies_by_hydro_iteration           INTEGER,
     PRIMARY KEY (project, hydro_operational_chars_scenario_id)
+);
+
+-- Hydro per-timepoint power bounds: optional min/max gross power (before
+-- curtailment) by timepoint as fractions of available capacity. Empty min or
+-- max = no bound on that side. The power analog of the water system's
+-- per-timepoint min/max flows (the max may exceed 1: it caps total release,
+-- not turbine output).
+DROP TABLE IF EXISTS subscenarios_project_hydro_tmp_power_bounds;
+CREATE TABLE subscenarios_project_hydro_tmp_power_bounds
+(
+    project                            VARCHAR(64),
+    hydro_tmp_power_bounds_scenario_id INTEGER,
+    name                               VARCHAR(32),
+    description                        VARCHAR(128),
+    PRIMARY KEY (project, hydro_tmp_power_bounds_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_tmp_power_bounds;
+CREATE TABLE inputs_project_hydro_tmp_power_bounds
+(
+    project                            VARCHAR(64),
+    hydro_tmp_power_bounds_scenario_id INTEGER,
+    weather_iteration                  INTEGER NOT NULL,
+    hydro_iteration                    INTEGER DEFAULT 0 NOT NULL,
+    stage_id                           INTEGER NOT NULL,
+    timepoint                          INTEGER,
+    min_gross_power_fraction           FLOAT,
+    max_gross_power_fraction           FLOAT,
+    PRIMARY KEY (project, hydro_tmp_power_bounds_scenario_id,
+                 weather_iteration, hydro_iteration, stage_id, timepoint),
+    FOREIGN KEY (project, hydro_tmp_power_bounds_scenario_id) REFERENCES
+        subscenarios_project_hydro_tmp_power_bounds
+            (project, hydro_tmp_power_bounds_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_tmp_power_bounds_iterations;
+CREATE TABLE inputs_project_hydro_tmp_power_bounds_iterations
+(
+    project                            TEXT,
+    hydro_tmp_power_bounds_scenario_id INTEGER,
+    varies_by_weather_iteration        INTEGER,
+    varies_by_hydro_iteration          INTEGER,
+    PRIMARY KEY (project, hydro_tmp_power_bounds_scenario_id)
+);
+
+-- Hydro windowed ramp limits: named limits (direction, n-hour window) on the
+-- change in gross power from a timepoint to every timepoint within the
+-- window, with the allowed delta (MW) by balancing-type horizon of any
+-- balancing type. The power analog of the water system's flow ramp limits.
+DROP TABLE IF EXISTS subscenarios_project_hydro_ramp_limits;
+CREATE TABLE subscenarios_project_hydro_ramp_limits
+(
+    project                      VARCHAR(64),
+    hydro_ramp_limit_scenario_id INTEGER,
+    name                         VARCHAR(32),
+    description                  VARCHAR(128),
+    PRIMARY KEY (project, hydro_ramp_limit_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_ramp_limits;
+CREATE TABLE inputs_project_hydro_ramp_limits
+(
+    project                      VARCHAR(64),
+    hydro_ramp_limit_scenario_id INTEGER,
+    ramp_limit_name              TEXT,
+    ramp_limit_up_or_down        INTEGER, -- 1 for upramp, -1 for downramp
+    ramp_limit_n_hours           FLOAT,
+    PRIMARY KEY (project, hydro_ramp_limit_scenario_id, ramp_limit_name),
+    FOREIGN KEY (project, hydro_ramp_limit_scenario_id) REFERENCES
+        subscenarios_project_hydro_ramp_limits
+            (project, hydro_ramp_limit_scenario_id)
+);
+
+DROP TABLE IF EXISTS subscenarios_project_hydro_ramp_limit_bt_hrz_values;
+CREATE TABLE subscenarios_project_hydro_ramp_limit_bt_hrz_values
+(
+    project                      VARCHAR(64),
+    hydro_ramp_limit_scenario_id INTEGER,
+    name                         VARCHAR(32),
+    description                  VARCHAR(128),
+    PRIMARY KEY (project, hydro_ramp_limit_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_ramp_limit_bt_hrz_values;
+CREATE TABLE inputs_project_hydro_ramp_limit_bt_hrz_values
+(
+    project                      VARCHAR(64),
+    hydro_ramp_limit_scenario_id INTEGER,
+    ramp_limit_name              TEXT,
+    balancing_type               VARCHAR(64),
+    horizon                      INTEGER,
+    allowed_gross_power_delta_mw FLOAT,
+    PRIMARY KEY (project, hydro_ramp_limit_scenario_id, ramp_limit_name,
+                 balancing_type, horizon),
+    FOREIGN KEY (project, hydro_ramp_limit_scenario_id) REFERENCES
+        subscenarios_project_hydro_ramp_limits
+            (project, hydro_ramp_limit_scenario_id)
+);
+
+-- Hydro energy-storage state (gen_hydro_simplified_water): an optional
+-- per-timepoint inflow-energy profile with bounds on the energy stored in the
+-- reservoir (in MWh, relative to the minimum volume) and optional
+-- starting/ending targets. The stored energy is tracked like a storage
+-- project's state of charge: ending = starting + (inflow - gross power) x
+-- hours, so this is the energy-units analog of a reservoir mass balance for
+-- a reservoir whose inflows are all exogenous (no upstream reservoir).
+DROP TABLE IF EXISTS subscenarios_project_hydro_energy_storage;
+CREATE TABLE subscenarios_project_hydro_energy_storage
+(
+    project                          VARCHAR(64),
+    hydro_energy_storage_scenario_id INTEGER,
+    name                             VARCHAR(32),
+    description                      VARCHAR(128),
+    PRIMARY KEY (project, hydro_energy_storage_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_energy_storage;
+CREATE TABLE inputs_project_hydro_energy_storage
+(
+    project                          VARCHAR(64),
+    hydro_energy_storage_scenario_id INTEGER,
+    weather_iteration                INTEGER NOT NULL,
+    hydro_iteration                  INTEGER DEFAULT 0 NOT NULL,
+    stage_id                         INTEGER NOT NULL,
+    timepoint                        INTEGER,
+    inflow_energy_mw                 FLOAT,
+    min_stored_energy_mwh            FLOAT, -- NULL = 0
+    max_stored_energy_mwh            FLOAT, -- NULL = no upper bound
+    starting_stored_energy_mwh       FLOAT, -- only read at the first timepoint of a linear horizon
+    ending_stored_energy_mwh         FLOAT, -- target for the ending stored energy of this timepoint
+    PRIMARY KEY (project, hydro_energy_storage_scenario_id,
+                 weather_iteration, hydro_iteration, stage_id, timepoint),
+    FOREIGN KEY (project, hydro_energy_storage_scenario_id) REFERENCES
+        subscenarios_project_hydro_energy_storage
+            (project, hydro_energy_storage_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_energy_storage_iterations;
+CREATE TABLE inputs_project_hydro_energy_storage_iterations
+(
+    project                          TEXT,
+    hydro_energy_storage_scenario_id INTEGER,
+    varies_by_weather_iteration      INTEGER,
+    varies_by_hydro_iteration        INTEGER,
+    PRIMARY KEY (project, hydro_energy_storage_scenario_id)
+);
+
+-- Hydro horizon energy bounds: optional min/max average gross power (before
+-- curtailment) over balancing-type horizons of ANY balancing type, as
+-- fractions of available capacity. Empty min or max = no bound on that side.
+-- The power/energy analog of the water system's horizon min/max flows.
+DROP TABLE IF EXISTS subscenarios_project_hydro_bt_hrz_energy_bounds;
+CREATE TABLE subscenarios_project_hydro_bt_hrz_energy_bounds
+(
+    project                                VARCHAR(64),
+    hydro_bt_hrz_energy_bounds_scenario_id INTEGER,
+    name                                   VARCHAR(32),
+    description                            VARCHAR(128),
+    PRIMARY KEY (project, hydro_bt_hrz_energy_bounds_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_bt_hrz_energy_bounds;
+CREATE TABLE inputs_project_hydro_bt_hrz_energy_bounds
+(
+    project                                VARCHAR(64),
+    hydro_bt_hrz_energy_bounds_scenario_id INTEGER,
+    weather_iteration                      INTEGER NOT NULL,
+    hydro_iteration                        INTEGER DEFAULT 0 NOT NULL,
+    stage_id                               INTEGER NOT NULL,
+    balancing_type                         VARCHAR(64),
+    horizon                                INTEGER,
+    min_average_gross_power_fraction       FLOAT,
+    max_average_gross_power_fraction       FLOAT,
+    PRIMARY KEY (project, hydro_bt_hrz_energy_bounds_scenario_id,
+                 weather_iteration, hydro_iteration, stage_id,
+                 balancing_type, horizon),
+    FOREIGN KEY (project, hydro_bt_hrz_energy_bounds_scenario_id) REFERENCES
+        subscenarios_project_hydro_bt_hrz_energy_bounds
+            (project, hydro_bt_hrz_energy_bounds_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_project_hydro_bt_hrz_energy_bounds_iterations;
+CREATE TABLE inputs_project_hydro_bt_hrz_energy_bounds_iterations
+(
+    project                                TEXT,
+    hydro_bt_hrz_energy_bounds_scenario_id INTEGER,
+    varies_by_weather_iteration            INTEGER,
+    varies_by_hydro_iteration              INTEGER,
+    PRIMARY KEY (project, hydro_bt_hrz_energy_bounds_scenario_id)
 );
 
 -- Energy profiles
@@ -6689,6 +6918,8 @@ CREATE TABLE results_project_timepoint
     active_startup_type                             FLOAT,
     auxiliary_consumption_mw                        FLOAT,
     gross_power_mw                                  FLOAT,
+    gross_power_min_violation_mw                    FLOAT,
+    gross_power_max_violation_mw                    FLOAT,
     net_power_mw                                    FLOAT,
     ramp_up_violation                               FLOAT,
     ramp_up_dual                                    FLOAT,
@@ -8389,6 +8620,11 @@ CREATE TABLE results_system_costs
     Total_Max_Water_Storage_Violation_Penalty_Cost          FLOAT,
     Total_Hrz_Min_Flow_Violation_Penalty_Cost               FLOAT,
     Total_Hrz_Max_Flow_Violation_Penalty_Cost               FLOAT,
+    Total_Hydro_Tmp_Min_Power_Violation_Penalty_Cost        FLOAT,
+    Total_Hydro_Tmp_Max_Power_Violation_Penalty_Cost        FLOAT,
+    Total_Hydro_Hrz_Min_Energy_Violation_Penalty_Cost       FLOAT,
+    Total_Hydro_Hrz_Max_Energy_Violation_Penalty_Cost       FLOAT,
+    Total_Hydro_Energy_Budget_Violation_Penalty_Cost        FLOAT,
     Total_Ramp_Tuning_Cost                                  FLOAT,
     PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
                  availability_iteration, subproblem_id, stage_id)

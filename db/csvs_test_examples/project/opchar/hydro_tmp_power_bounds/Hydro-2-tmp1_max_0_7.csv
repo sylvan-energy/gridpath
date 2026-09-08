@@ -1,0 +1,2 @@
+weather_iteration,hydro_iteration,stage_id,timepoint,min_gross_power_fraction,max_gross_power_fraction
+0,0,1,20200101,,0.7

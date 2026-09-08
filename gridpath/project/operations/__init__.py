@@ -1019,7 +1019,17 @@ def get_inputs_from_database(
         powerhouse, generator_efficiency, linked_load_component,
         efficiency_factor, energy_requirement_factor, 
         losses_factor_in_energy_target, losses_factor_curtailment, 	
-        upward_reserves_to_soc_depletion
+        upward_reserves_to_soc_depletion,
+        allow_hydro_tmp_min_power_violation,
+        hydro_tmp_min_power_violation_penalty_per_mwh,
+        allow_hydro_tmp_max_power_violation,
+        hydro_tmp_max_power_violation_penalty_per_mwh,
+        allow_hydro_hrz_min_energy_violation,
+        hydro_hrz_min_energy_violation_penalty_per_mwh,
+        allow_hydro_hrz_max_energy_violation,
+        hydro_hrz_max_energy_violation_penalty_per_mwh,
+        allow_hydro_energy_budget_violation,
+        hydro_energy_budget_violation_penalty_per_mwh
         -- Get only the subset of projects in the portfolio with their 
         -- capacity types based on the project_portfolio_scenario_id 
         FROM
@@ -1445,6 +1455,16 @@ def write_model_inputs(
         "losses_factor_in_energy_target",
         "losses_factor_curtailment",
         "upward_reserves_to_soc_depletion",
+        "allow_hydro_tmp_min_power_violation",
+        "hydro_tmp_min_power_violation_penalty_per_mwh",
+        "allow_hydro_tmp_max_power_violation",
+        "hydro_tmp_max_power_violation_penalty_per_mwh",
+        "allow_hydro_hrz_min_energy_violation",
+        "hydro_hrz_min_energy_violation_penalty_per_mwh",
+        "allow_hydro_hrz_max_energy_violation",
+        "hydro_hrz_max_energy_violation_penalty_per_mwh",
+        "allow_hydro_energy_budget_violation",
+        "hydro_energy_budget_violation_penalty_per_mwh",
     ]
 
     append_to_input_file(

@@ -1,0 +1,2 @@
+weather_iteration,hydro_iteration,stage_id,balancing_type,horizon,min_average_gross_power_fraction,max_average_gross_power_fraction
+0,0,1,day,202001,0.55,0.6
