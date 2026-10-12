@@ -53,10 +53,13 @@ avoid redundant queries):
        filtered to the synthetic day's ``month`` and ``weather_bin`` (for the
        active ``weather_bins_id``).
     2. The pool is restricted to the set of years for which this timeseries has
-       data. That set is derived from the distinct ``year`` values in the
-       timeseries' profiles table (e.g., ``raw_data_system_load``) for the
-       ``unit`` records mapped to the timeseries in its units table (e.g.,
-       ``user_defined_load_zone_units``).
+       data. If ``user_defined_data_availability`` lists years for the
+       timeseries, those are used. Otherwise the set is derived from the
+       distinct ``year`` values in the timeseries' profiles table (e.g.,
+       ``raw_data_system_load``) for the ``unit`` records mapped to the
+       timeseries in its units table (e.g., ``user_defined_load_zone_units``).
+       Listing the years lets the profile data live outside the raw database,
+       e.g., load forecasts passed to the load steps as CSVs.
     3. ``draw_conditions_batch`` selects uniformly at random one day from the
        resulting list and returns its ``(year, month, day_of_month)``, which is
        written back into per-timeseries columns
@@ -254,6 +257,39 @@ def parse_arguments(args):
     return parsed_arguments
 
 
+def get_data_availability_years(conn, timeseries_name, timeseries_type):
+    """
+    The historical years a timeseries' source days can be drawn from, as
+    strings. Years listed for the timeseries in user_defined_data_availability
+    take precedence; otherwise they are the distinct years in the
+    timeseries' profiles table for the units mapped to it. Listing them lets
+    the profile data live outside the raw database (e.g., load forecasts
+    passed to the load steps as CSVs) as long as it covers these years.
+    """
+    c = conn.cursor()
+    years = c.execute(
+        """
+        SELECT year
+        FROM user_defined_data_availability
+        WHERE timeseries_name = ?
+        ORDER BY year;
+        """,
+        (timeseries_name,),
+    ).fetchall()
+    if not years:
+        years = c.execute(f"""
+            SELECT DISTINCT year
+            FROM {TIMESERIES_TYPE[timeseries_type]["profiles_table"]}
+            WHERE unit in (
+            SELECT unit
+            FROM {TIMESERIES_TYPE[timeseries_type]["units_table"]}
+            WHERE timeseries_name = '{timeseries_name}'
+            );""").fetchall()
+    c.close()
+
+    return [str(year[0]) for year in years]
+
+
 def make_timeseries_draw_profiles(
     conn,
     timeseries_name,
@@ -330,26 +366,11 @@ def make_timeseries_draw_profiles(
             else None
         )
 
-        # Base availability on the data in the raw_data_var_profiles table
-        # rather than exogenously defined by user
-        # TODO: add option to exogenously define
-        # WHERE
-        # year in (
-        #     SELECT year
-        # FROM user_defined_data_availability
-        # WHERE timeseries_name = '{timeseries_name}'
-        # )
-
-        data_av_c = conn.cursor()
-        data_availability_list = [str(i[0]) for i in data_av_c.execute(f"""
-                    SELECT DISTINCT year
-                    FROM {TIMESERIES_TYPE[timeseries_type]["profiles_table"]}
-                    WHERE unit in (
-                    SELECT unit
-                    FROM {TIMESERIES_TYPE[timeseries_type]["units_table"]}
-                    WHERE timeseries_name = '{timeseries_name}'
-                    );""")]
-        data_av_c.close()
+        data_availability_list = get_data_availability_years(
+            conn=conn,
+            timeseries_name=timeseries_name,
+            timeseries_type=timeseries_type,
+        )
 
         # Bail out with a clear message if no data years were found for this
         # timeseries. Otherwise data_availability_string would be empty and the
@@ -361,7 +382,8 @@ def make_timeseries_draw_profiles(
                 f"{TIMESERIES_TYPE[timeseries_type]['profiles_table']} and "
                 f"{TIMESERIES_TYPE[timeseries_type]['units_table']} are "
                 f"populated and that the unit mapping references this "
-                f"timeseries."
+                f"timeseries, or list the timeseries' years in "
+                f"user_defined_data_availability."
             )
         data_availability_string = ", ".join(data_availability_list)
 
@@ -729,73 +751,75 @@ def main(args=None):
 
     conn = connect_to_database(db_path=parsed_args.database)
 
-    # ##### Load raw data if requested #####
-    # ### Load data from CSVs
-    if parsed_args.timeseries_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.timeseries_input_csv,
-            table="user_defined_monte_carlo_timeseries",
-        )
-
-    if (
-        parsed_args.raw_data_input_csv is not None
-        or parsed_args.units_input_csv is not None
-    ):
-        if parsed_args.timeseries_type is None:
-            raise ValueError(
-                "Timeseries type must be specified to load "
-                "data into the correct table."
-            )
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.raw_data_input_csv,
-            table=TIMESERIES_TYPE[parsed_args.timeseries_type]["profiles_table"],
-        )
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.units_input_csv,
-            table=TIMESERIES_TYPE[parsed_args.timeseries_type]["units_table"],
-        )
-
-    # #### Check if specific timeseries is requested #### #
-    if parsed_args.timeseries_name is not None:
-        if parsed_args.consider_day_types is None:
-            raise ValueError(
-                "The consider_day_types must be specified if "
-                "timeseries_name is specified."
-            )
-        if parsed_args.timeseries_type is None:
-            raise ValueError(
-                "The timeseries_type must be specified if "
-                "timeseries_name is specified."
+    try:
+        # ##### Load raw data if requested #####
+        # ### Load data from CSVs
+        if parsed_args.timeseries_input_csv is not None:
+            read_and_import_csv(
+                conn=conn,
+                f_path=parsed_args.timeseries_input_csv,
+                table="user_defined_monte_carlo_timeseries",
             )
 
-        if parsed_args.timeseries_iteration_draw_initial_seed is None:
-            warnings.warn(
-                "Timeseries iteration draw initial seed is not "
-                "specified. The draws will not be reproducible."
+        if (
+            parsed_args.raw_data_input_csv is not None
+            or parsed_args.units_input_csv is not None
+        ):
+            if parsed_args.timeseries_type is None:
+                raise ValueError(
+                    "Timeseries type must be specified to load "
+                    "data into the correct table."
+                )
+            read_and_import_csv(
+                conn=conn,
+                f_path=parsed_args.raw_data_input_csv,
+                table=TIMESERIES_TYPE[parsed_args.timeseries_type]["profiles_table"],
             )
-        else:
-            if not parsed_args.quiet:
-                print(
-                    f"Timeseries iteration draw initial seed is {parsed_args.timeseries_iteration_draw_initial_seed}."
+            read_and_import_csv(
+                conn=conn,
+                f_path=parsed_args.units_input_csv,
+                table=TIMESERIES_TYPE[parsed_args.timeseries_type]["units_table"],
+            )
+
+        # #### Check if specific timeseries is requested #### #
+        if parsed_args.timeseries_name is not None:
+            if parsed_args.consider_day_types is None:
+                raise ValueError(
+                    "The consider_day_types must be specified if "
+                    "timeseries_name is specified."
+                )
+            if parsed_args.timeseries_type is None:
+                raise ValueError(
+                    "The timeseries_type must be specified if "
+                    "timeseries_name is specified."
                 )
 
-    # ####### Based on the weather draws, create timeseries profiles ###########
-    make_timeseries_draw_profiles(
-        conn=conn,
-        timeseries_name=parsed_args.timeseries_name,
-        consider_day_types=parsed_args.consider_day_types,
-        timeseries_type=parsed_args.timeseries_type,
-        timeseries_iteration_draw_initial_seed=parsed_args.timeseries_iteration_draw_initial_seed,
-        weather_bins_id=parsed_args.weather_bins_id,
-        weather_draws_id=parsed_args.weather_draws_id,
-        quiet=parsed_args.quiet,
-    )
+            if parsed_args.timeseries_iteration_draw_initial_seed is None:
+                warnings.warn(
+                    "Timeseries iteration draw initial seed is not "
+                    "specified. The draws will not be reproducible."
+                )
+            else:
+                if not parsed_args.quiet:
+                    print(
+                        f"Timeseries iteration draw initial seed is {parsed_args.timeseries_iteration_draw_initial_seed}."
+                    )
 
-    conn.commit()
-    conn.close()
+        # ####### Based on the weather draws, create timeseries profiles ###########
+        make_timeseries_draw_profiles(
+            conn=conn,
+            timeseries_name=parsed_args.timeseries_name,
+            consider_day_types=parsed_args.consider_day_types,
+            timeseries_type=parsed_args.timeseries_type,
+            timeseries_iteration_draw_initial_seed=parsed_args.timeseries_iteration_draw_initial_seed,
+            weather_bins_id=parsed_args.weather_bins_id,
+            weather_draws_id=parsed_args.weather_draws_id,
+            quiet=parsed_args.quiet,
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

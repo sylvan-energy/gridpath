@@ -63,6 +63,8 @@ def create_load_components_scenario_csv(
             NULL AS load_level_default, 
             NULL AS load_component_distribution_loss_adjustment_factor
             FROM user_defined_load_zone_units
+            GROUP BY load_zone
+            ORDER BY MIN(rowid)
             ;
             """
 

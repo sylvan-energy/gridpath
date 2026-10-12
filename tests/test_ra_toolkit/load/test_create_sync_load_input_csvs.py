@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -21,6 +22,12 @@ import pandas as pd
 from db.create_database import main as create_database_main
 from ra_toolkit.load.create_sync_load_input_csvs import (
     main as create_sync_load_input_csvs_main,
+)
+
+LOAD_CSV = "./csvs_test_examples/raw_data_ra_toolkit/system_load/ra_toolkit_load.csv"
+UNITS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/system_load"
+    "/user_defined_load_zone_units.csv"
 )
 
 
@@ -86,21 +93,9 @@ class TestCreateSyncLoadInputCsvs(unittest.TestCase):
         (per weather iteration) instead of 1 through 8760."""
         out_dir = tempfile.TemporaryDirectory()
         self.addCleanup(out_dir.cleanup)
-        # Own scratch DB: the raw CSVs are loaded again here and the raw
-        # tables have UNIQUE constraints
-        db_path = os.path.join(out_dir.name, "study_year_test.db")
-        create_database_main(
-            [
-                "--database",
-                db_path,
-                "--db_schema",
-                "../ra_toolkit/raw_data_db_schema.sql",
-                "--quiet",
-            ]
-        )
         args = [
             "--database",
-            db_path,
+            self.db_path,
             "--load_profile_input_csv",
             "./csvs_test_examples/raw_data_ra_toolkit/system_load"
             "/ra_toolkit_load.csv",
@@ -136,6 +131,86 @@ class TestCreateSyncLoadInputCsvs(unittest.TestCase):
                 == 2026 * 10000 + 1
             ).all()
         )
+
+    def run_load_levels(self, out_dir, load_csv, units_csv):
+        create_sync_load_input_csvs_main(
+            [
+                "--database",
+                self.db_path,
+                "--load_profile_input_csv",
+                load_csv,
+                "--units_input_csv",
+                units_csv,
+                "--output_directory",
+                out_dir,
+                "--load_levels_scenario_id",
+                "1",
+                "--load_levels_scenario_name",
+                "test",
+                "--skip_load_scenario",
+                "--skip_load_components",
+                "--load_levels_overwrite",
+                "--quiet",
+            ]
+        )
+        return pd.read_csv(os.path.join(out_dir, "load_levels", "1_test.csv"))
+
+    def test_input_csvs_are_not_stored(self):
+        """The input CSVs apply to one run only: several forecasts can be
+        run against the same raw database, and nothing is stored in it."""
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        load = pd.read_csv(LOAD_CSV)
+        forecast_csv = os.path.join(out_dir.name, "forecast.csv")
+        load.assign(value=load["value"] * 1.25).to_csv(forecast_csv, index=False)
+
+        stored = self.run_load_levels(out_dir.name, LOAD_CSV, UNITS_CSV)
+        forecast = self.run_load_levels(out_dir.name, forecast_csv, UNITS_CSV)
+
+        pd.testing.assert_series_equal(
+            forecast["load_mw"],
+            stored["load_mw"] * 1.25,
+            check_exact=False,
+            rtol=1e-9,
+        )
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table in ("raw_data_system_load", "user_defined_load_zone_units"):
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone(), (0,)
+            )
+
+    def test_unit_gap_raises(self):
+        """A unit missing hours that other units of the year have fails
+        instead of silently understating its zone's load."""
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        load = pd.read_csv(LOAD_CSV)
+        load_csv = os.path.join(out_dir.name, "two_units.csv")
+        units_csv = os.path.join(out_dir.name, "two_units_map.csv")
+        second_unit = load.assign(unit="Zone1_com")
+        # Drop the second unit's hour 5 of Jan 3, 2011
+        second_unit = second_unit[
+            ~(
+                (second_unit["year"] == 2011)
+                & (second_unit["month"] == 1)
+                & (second_unit["day_of_month"] == 3)
+                & (second_unit["hour_of_day"] == 5)
+            )
+        ]
+        pd.concat([load, second_unit]).to_csv(load_csv, index=False)
+        pd.DataFrame(
+            {
+                "unit": ["Zone1", "Zone1_com"],
+                "load_zone": "Zone1",
+                "unit_weight": [0.5, 0.5],
+            }
+        ).to_csv(units_csv, index=False)
+
+        with self.assertRaisesRegex(
+            ValueError, "2011 unit Zone1_com \\(8759 of 8760 hours\\)"
+        ):
+            self.run_load_levels(out_dir.name, load_csv, units_csv)
 
     @classmethod
     def tearDownClass(cls):
