@@ -31,6 +31,121 @@ VAR_NAME_DEFAULT = "ra_toolkit"
 STAGE_ID_DEFAULT = 1
 
 
+def check_drawn_day_coverage(
+    conn,
+    weather_bins_id,
+    weather_draws_id,
+    timeseries_name,
+    units_table,
+    raw_data_table,
+    allow_projects_without_data,
+):
+    """
+    Make sure every synthetic day of the weather draws has a source day for
+    the timeseries and that the raw data covers hours 1 through 24 of every
+    drawn source day for every unit mapped to the timeseries. A gap would
+    otherwise silently understate the project's value (the weighted sum
+    skips the missing unit) or drop timepoints. With
+    *allow_projects_without_data*, projects none of whose units has data on
+    any drawn day are not checked.
+    """
+    day_columns = [
+        f"{timeseries_name}_year",
+        f"{timeseries_name}_month",
+        f"{timeseries_name}_day_of_month",
+    ]
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(aux_weather_iterations);")
+    }
+    if not set(day_columns) <= columns:
+        raise ValueError(
+            f"aux_weather_iterations has no source days for the "
+            f"'{timeseries_name}' timeseries. Run "
+            f"create_monte_carlo_weather_draw_profiles for it first."
+        )
+    year_col, month_col, day_col = day_columns
+    draws_params = (weather_bins_id, weather_draws_id)
+
+    n_draws, n_unassigned = conn.execute(
+        f"""
+        SELECT COUNT(*),
+        SUM({year_col} IS NULL OR {month_col} IS NULL OR {day_col} IS NULL)
+        FROM aux_weather_iterations
+        WHERE weather_bins_id = ? AND weather_draws_id = ?;
+        """,
+        draws_params,
+    ).fetchone()
+    if n_draws == 0:
+        raise ValueError(
+            f"No weather draws found for weather_bins_id {weather_bins_id} "
+            f"and weather_draws_id {weather_draws_id}."
+        )
+    if n_unassigned:
+        raise ValueError(
+            f"{n_unassigned} synthetic days of weather_bins_id "
+            f"{weather_bins_id} / weather_draws_id {weather_draws_id} have no "
+            f"source day for the '{timeseries_name}' timeseries (see the "
+            f"warnings from create_monte_carlo_weather_draw_profiles)."
+        )
+
+    gaps = conn.execute(
+        f"""
+        WITH days AS (
+            SELECT DISTINCT {year_col} AS year, {month_col} AS month,
+            {day_col} AS day_of_month
+            FROM aux_weather_iterations
+            WHERE weather_bins_id = ? AND weather_draws_id = ?
+        ),
+        units AS (
+            SELECT DISTINCT project, unit
+            FROM {units_table}
+            WHERE timeseries_name = ?
+        ),
+        coverage AS (
+            SELECT units.project, units.unit, days.year, days.month,
+            days.day_of_month, COUNT(raw.hour_of_day) AS n_hours,
+            MIN(raw.hour_of_day) AS first_hour, MAX(raw.hour_of_day) AS last_hour
+            FROM days
+            CROSS JOIN units
+            LEFT OUTER JOIN {raw_data_table} AS raw
+            ON raw.year = days.year
+            AND raw.month = days.month
+            AND raw.day_of_month = days.day_of_month
+            AND raw.unit = units.unit
+            GROUP BY units.project, units.unit, days.year, days.month,
+            days.day_of_month
+        ),
+        projects_with_data AS (
+            SELECT project FROM coverage GROUP BY project HAVING MAX(n_hours) > 0
+        )
+        SELECT project, unit, year, month, day_of_month, n_hours
+        FROM coverage
+        WHERE (n_hours != 24 OR first_hour != 1 OR last_hour != 24)
+        AND (? = 0 OR project IN (SELECT project FROM projects_with_data))
+        ORDER BY project, unit, year, month, day_of_month;
+        """,
+        draws_params + (timeseries_name, int(allow_projects_without_data)),
+    ).fetchall()
+    if gaps:
+        examples = "; ".join(
+            f"project {project} unit {unit} {year}-{month:02d}-{day:02d} "
+            f"({n_hours} hours)"
+            for (project, unit, year, month, day, n_hours) in gaps[:10]
+        )
+        allowed = (
+            " (projects none of whose units has data are allowed)"
+            if allow_projects_without_data
+            else ""
+        )
+        raise ValueError(
+            f"The {raw_data_table} data does not cover hours 1-24 of "
+            f"{len(gaps)} drawn (source day, unit) pairs for the "
+            f"'{timeseries_name}' timeseries, e.g.: {examples}. The data must "
+            f"cover every weather year the draws can pick for every unit "
+            f"mapped to the timeseries in {units_table}{allowed}."
+        )
+
+
 def get_monte_carlo_timeseries_project_pool_and_make_profile_csvs(
     db_path,
     weather_bins_id,
@@ -49,17 +164,48 @@ def get_monte_carlo_timeseries_project_pool_and_make_profile_csvs(
     default_value,
     no_hydro_iteration=False,
     run_inputs=None,
+    allow_projects_without_data=False,
 ):
+    """
+    :param allow_projects_without_data: if True, projects none of whose units
+        has data on any drawn day are skipped by the coverage check (e.g., no
+        weather derate means a derate of 1); if False, every unit must have
+        data for every drawn day
+    """
+    # Guard against re-entry on Windows: spawn re-imports __main__ in each
+    # worker, triggering this function again. Return before doing anything
+    # (database reads, the coverage check, deleting output files on
+    # overwrite), not just before creating the pool. parent_process() looks
+    # correct but is set in _bootstrap(), which runs *after* prepare()
+    # re-imports __main__, so it's still None when the guard is evaluated. Use
+    # current_process().name instead — it's set during prepare() before the
+    # __main__ import.
+    if current_process().name != "MainProcess":
+        return
+
     conn = connect_to_database(db_path=db_path)
-    attach_run_inputs(conn=conn, run_inputs=run_inputs)
+    try:
+        attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
-    # Get project units and their weights and timeseries
-    df = pd.read_sql(f"""SELECT * FROM {units_table};""", conn)
+        # Get project units and their weights and timeseries
+        df = pd.read_sql(f"""SELECT * FROM {units_table};""", conn)
 
-    # Close before spawning workers: on Windows, holding an open SQLite file
-    # handle in the main process conflicts with the spawn workers trying to
-    # open the same file (WinError 32). Workers each open their own connection.
-    conn.close()
+        for timeseries_name in df["timeseries_name"].unique():
+            check_drawn_day_coverage(
+                conn=conn,
+                weather_bins_id=weather_bins_id,
+                weather_draws_id=weather_draws_id,
+                timeseries_name=timeseries_name,
+                units_table=units_table,
+                raw_data_table=raw_data_table,
+                allow_projects_without_data=allow_projects_without_data,
+            )
+    finally:
+        # Close before spawning workers: on Windows, holding an open SQLite
+        # file handle in the main process conflicts with the spawn workers
+        # trying to open the same file (WinError 32). Workers each open their
+        # own connection.
+        conn.close()
 
     # Create a dictionary of the form {timeseries: project: [units]}
     timeseries_project_unit_dict = {}
@@ -122,15 +268,6 @@ def get_monte_carlo_timeseries_project_pool_and_make_profile_csvs(
     )
 
     # Pool must use spawn to work properly on Linux.
-    # Guard against re-entry on Windows: spawn re-imports __main__ in each
-    # worker, triggering this function again. parent_process() looks correct
-    # but is set in _bootstrap(), which runs *after* prepare() re-imports
-    # __main__, so it's still None when the guard is evaluated. Use
-    # current_process().name instead — it's set during prepare() before the
-    # __main__ import.
-    if current_process().name != "MainProcess":
-        return
-
     pool = get_context("spawn").Pool(int(n_parallel_projects))
 
     pool.map(create_project_profile_csv_pool, pool_data)

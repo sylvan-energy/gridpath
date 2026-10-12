@@ -265,6 +265,64 @@ class TestCreateMonteCarloGenWeatherDerateInputCsvs(unittest.TestCase):
             }
         )
 
+    def first_drawn_day(self, timeseries_name):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        return conn.execute(
+            f"SELECT {timeseries_name}_year, {timeseries_name}_month, "
+            f"{timeseries_name}_day_of_month FROM aux_weather_iterations "
+            "ORDER BY weather_iteration, draw_number LIMIT 1;"
+        ).fetchone()
+
+    def write_without(self, csv_path, name, unit, year=None, month=None, day=None):
+        """Copy of the CSV without the unit's rows (on the given day)."""
+        df = pd.read_csv(csv_path)
+        drop = df["unit"] == unit
+        if year is not None:
+            drop &= (
+                (df["year"] == year)
+                & (df["month"] == month)
+                & (df["day_of_month"] == day)
+            )
+        path = os.path.join(self.make_out_dir(), name)
+        df[~drop].to_csv(path, index=False)
+        return path
+
+    def run_derates(self, derates_csv):
+        create_monte_carlo_gen_weather_derate_input_csvs_main(
+            [
+                "--database",
+                self.db_path,
+                "--output_directory",
+                self.make_out_dir(),
+                "--availability_profile_input_csv",
+                derates_csv,
+                "--units_input_csv",
+                UNIT_PARAMS_CSV,
+                "--overwrite",
+                "--quiet",
+            ]
+        )
+
+    def test_derate_gap_on_a_drawn_day_raises(self):
+        year, month, day = self.first_drawn_day("thermal")
+        derates_csv = self.write_without(
+            DERATES_CSV, "gap.csv", "GasCT1", year, month, day
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            f"project Gas unit GasCT1 {year}-{month:02d}-{day:02d} " f"\\(0 hours\\)",
+        ):
+            self.run_derates(derates_csv)
+
+    def test_project_with_some_units_without_derates_raises(self):
+        """Projects with no derate data at all (Batteries, Hybrid, TestOnes)
+        are fine, but a unit without derates in a project whose other units
+        have them would silently understate the project's derate."""
+        derates_csv = self.write_without(DERATES_CSV, "no_ct.csv", "GasCT1")
+        with self.assertRaisesRegex(ValueError, "project Gas unit GasCT1"):
+            self.run_derates(derates_csv)
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""

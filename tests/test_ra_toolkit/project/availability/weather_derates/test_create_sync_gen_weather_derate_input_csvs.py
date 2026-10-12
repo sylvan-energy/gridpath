@@ -242,6 +242,42 @@ class TestCreateSyncGenWeatherDerateInputCsvs(unittest.TestCase):
             }
         )
 
+    def test_derate_gap_raises(self):
+        """A unit missing hours that the other units of its timeseries have
+        would silently understate its project's derate in those hours; the
+        projects with no derate data at all (the fixture's Batteries, Hybrid
+        and TestOnes) are not reported."""
+        derates = pd.read_csv(DERATES_CSV)
+        derates_csv = os.path.join(self.make_out_dir(), "gap.csv")
+        derates[
+            ~(
+                (derates["unit"] == "GasCT1")
+                & (derates["year"] == 2010)
+                & (derates["month"] == 7)
+                & (derates["day_of_month"] == 4)
+                & (derates["hour_of_day"] == 18)
+            )
+        ].to_csv(derates_csv, index=False)
+        with self.assertRaisesRegex(
+            ValueError,
+            "gaps for 1 \\(project, year, unit\\) combinations, e.g.: "
+            "project Gas 2010 unit GasCT1 \\(8759 of 8760 hours\\)",
+        ):
+            create_sync_gen_weather_derate_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--availability_profile_input_csv",
+                    derates_csv,
+                    "--units_input_csv",
+                    UNIT_PARAMS_CSV,
+                    "--output_directory",
+                    self.make_out_dir(),
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""

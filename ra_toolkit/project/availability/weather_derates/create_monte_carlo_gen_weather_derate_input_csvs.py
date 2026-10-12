@@ -42,6 +42,14 @@ those tables) take the place of the tables' contents for this run only; nothing
 is written to the database. Use them to run the step once per input case
 against one raw database.
 
+Before writing anything, the step checks that every synthetic day has a source
+day for each timeseries and that the derate data has hours 1 through 24 of
+every drawn source day for every unit mapped to the timeseries, and raises an
+error listing the gaps otherwise. Projects none of whose units has derate data
+on any drawn day are allowed (no weather derate), but a unit without data in a
+project whose other units have it is an error, since it would understate the
+project's derate.
+
 =========
 Settings
 =========
@@ -214,6 +222,8 @@ def main(args=None):
             default_value=1,
             no_hydro_iteration=True,
             run_inputs=run_inputs,
+            # A project with no weather derates has a derate of 1
+            allow_projects_without_data=True,
         )
 
 

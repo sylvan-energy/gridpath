@@ -261,6 +261,58 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
             }
         )
 
+    def first_drawn_day(self, timeseries_name):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        return conn.execute(
+            f"SELECT {timeseries_name}_year, {timeseries_name}_month, "
+            f"{timeseries_name}_day_of_month FROM aux_weather_iterations "
+            "ORDER BY weather_iteration, draw_number LIMIT 1;"
+        ).fetchone()
+
+    def write_without(self, csv_path, name, unit, year=None, month=None, day=None):
+        """Copy of the CSV without the unit's rows (on the given day)."""
+        df = pd.read_csv(csv_path)
+        drop = df["unit"] == unit
+        if year is not None:
+            drop &= (
+                (df["year"] == year)
+                & (df["month"] == month)
+                & (df["day_of_month"] == day)
+            )
+        path = os.path.join(self.make_out_dir(), name)
+        df[~drop].to_csv(path, index=False)
+        return path
+
+    def test_profile_gap_on_a_drawn_day_raises(self):
+        """A unit missing a drawn source day fails before anything is
+        written, instead of silently understating its project's profile."""
+        year, month, day = self.first_drawn_day("wind")
+        profiles_csv = self.write_without(
+            VAR_PROFILES_CSV, "gap.csv", "Wind", year, month, day
+        )
+        out_dir = self.make_out_dir()
+        with self.assertRaisesRegex(
+            ValueError,
+            f"'wind' timeseries, e.g.: project Wind unit Wind "
+            f"{year}-{month:02d}-{day:02d} \\(0 hours\\)",
+        ):
+            create_monte_carlo_var_gen_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--output_directory",
+                    out_dir,
+                    "--variable_generator_profile_input_csv",
+                    profiles_csv,
+                    "--units_input_csv",
+                    VAR_UNITS_CSV,
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
+        self.assertEqual(os.listdir(out_dir), [])
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""

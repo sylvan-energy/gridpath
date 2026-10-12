@@ -72,6 +72,77 @@ def check_units_have_data(
         )
 
 
+def check_unit_coverage(
+    conn,
+    raw_data_table_name,
+    raw_data_units_table_name,
+    allow_projects_without_data,
+):
+    """
+    :param conn: database connection
+    :param raw_data_table_name: the unit-level profile table
+    :param raw_data_units_table_name: the unit-to-project mapping table
+    :param allow_projects_without_data: if True, projects none of whose
+        units has data are not checked
+
+    Make sure every unit has data for every hour that any unit of the same
+    timeseries has data for in each year. Each year becomes a weather
+    iteration, so a unit missing hours would otherwise silently understate
+    its project's value in those hours (the weighted sum skips it). Units
+    with no data at all are reported by check_units_have_data, which runs
+    first.
+    """
+    project_filter = (
+        f"""WHERE units.project IN (
+            SELECT DISTINCT units.project
+            FROM {raw_data_table_name} AS raw
+            JOIN {raw_data_units_table_name} AS units USING (unit)
+        )"""
+        if allow_projects_without_data
+        else ""
+    )
+    gaps = conn.execute(f"""
+        WITH unit_hours AS (
+            SELECT unit, year, COUNT(*) AS n_hours
+            FROM {raw_data_table_name}
+            GROUP BY unit, year
+        ),
+        timeseries_hours AS (
+            SELECT units.timeseries_name, raw.year,
+            COUNT(DISTINCT raw.month || '-' || raw.day_of_month || '-'
+            || raw.hour_of_day) AS n_hours
+            FROM {raw_data_table_name} AS raw
+            JOIN (
+                SELECT DISTINCT unit, timeseries_name
+                FROM {raw_data_units_table_name}
+            ) AS units USING (unit)
+            GROUP BY units.timeseries_name, raw.year
+        )
+        SELECT DISTINCT units.project, t.year, units.unit,
+        COALESCE(u.n_hours, 0) AS n_unit_hours, t.n_hours
+        FROM {raw_data_units_table_name} AS units
+        JOIN timeseries_hours AS t
+        ON t.timeseries_name IS units.timeseries_name
+        LEFT OUTER JOIN unit_hours AS u
+        ON u.unit = units.unit AND u.year = t.year
+        {project_filter}
+        {"AND" if project_filter else "WHERE"} COALESCE(u.n_hours, 0) != t.n_hours
+        ORDER BY units.project, t.year, units.unit;
+        """).fetchall()
+    if gaps:
+        examples = "; ".join(
+            f"project {project} {year} unit {unit} "
+            f"({n_unit_hours} of {n_hours} hours)"
+            for (project, year, unit, n_unit_hours, n_hours) in gaps[:10]
+        )
+        raise ValueError(
+            f"The {raw_data_table_name} data has gaps for {len(gaps)} "
+            f"(project, year, unit) combinations, e.g.: {examples}. Every "
+            f"unit needs data for the same hours in each year as the other "
+            f"units of its timeseries."
+        )
+
+
 def get_sync_project_pool_and_make_profile_csvs(
     db_path,
     param_name,
@@ -102,14 +173,15 @@ def get_sync_project_pool_and_make_profile_csvs(
     """
     conn = connect_to_database(db_path=db_path)
     try:
-        # The check reads the run's inputs, so attach them first
+        # The checks read the run's inputs, so attach them first
         attach_run_inputs(conn=conn, run_inputs=run_inputs)
-        check_units_have_data(
-            conn=conn,
-            raw_data_table_name=raw_data_table_name,
-            raw_data_units_table_name=raw_data_units_table_name,
-            allow_projects_without_data=allow_projects_without_data,
-        )
+        for check in [check_units_have_data, check_unit_coverage]:
+            check(
+                conn=conn,
+                raw_data_table_name=raw_data_table_name,
+                raw_data_units_table_name=raw_data_units_table_name,
+                allow_projects_without_data=allow_projects_without_data,
+            )
         projects = [
             prj[0]
             for prj in conn.execute(

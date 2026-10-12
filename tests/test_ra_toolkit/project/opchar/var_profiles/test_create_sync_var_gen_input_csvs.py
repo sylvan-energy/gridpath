@@ -245,6 +245,42 @@ class TestCreateSyncVarGenInputCsvs(unittest.TestCase):
             {"raw_data_var_profiles": 0, "raw_data_var_project_units": 0}
         )
 
+    def test_profile_gap_raises(self):
+        profiles = pd.read_csv(VAR_PROFILES_CSV)
+        gap_csv = os.path.join(self.make_out_dir(), "gap.csv")
+        profiles[
+            ~(
+                (profiles["unit"] == "Wind")
+                & (profiles["year"] == 2011)
+                & (profiles["month"] == 7)
+                & (profiles["day_of_month"] == 4)
+                & (profiles["hour_of_day"] == 18)
+            )
+        ].to_csv(gap_csv, index=False)
+        # Compared with the other units of its timeseries (Solar and Hybrid
+        # are in another timeseries), so put Solar in Wind's
+        units = pd.read_csv(VAR_UNITS_CSV)
+        units.loc[units["unit"] == "Solar", "timeseries_name"] = "wind"
+        units_csv = os.path.join(self.make_out_dir(), "units.csv")
+        units.to_csv(units_csv, index=False)
+        with self.assertRaisesRegex(
+            ValueError, "project Wind 2011 unit Wind \\(8759 of 8760 hours\\)"
+        ):
+            create_sync_var_gen_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--variable_generator_profile_input_csv",
+                    gap_csv,
+                    "--units_input_csv",
+                    units_csv,
+                    "--output_directory",
+                    self.make_out_dir(),
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""

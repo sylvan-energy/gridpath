@@ -38,6 +38,9 @@ as those tables) take the place of the tables' contents for this run only;
 nothing is written to the database. Use them to run the step once per input
 case against one raw database.
 
+Every unit must have profile data for the same hours in each year as the other
+units of its timeseries; the step raises an error listing the gaps otherwise.
+
 =========
 Settings
 =========

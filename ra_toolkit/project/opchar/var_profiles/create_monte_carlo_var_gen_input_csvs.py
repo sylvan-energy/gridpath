@@ -79,6 +79,11 @@ as those tables) take the place of the tables' contents for this run only;
 nothing is written to the database. Use them to run the step once per input
 case against one raw database.
 
+Before writing anything, the step checks that every synthetic day has a source
+day for each timeseries and that the profile data has hours 1 through 24 of
+every drawn source day for every unit mapped to the timeseries, and raises an
+error listing the gaps otherwise.
+
 =========
 Settings
 =========
