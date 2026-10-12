@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -27,6 +28,15 @@ from ra_toolkit.temporal.create_monte_carlo_weather_draw_profiles import (
 )
 from ra_toolkit.project.opchar.var_profiles.create_monte_carlo_var_gen_input_csvs import (
     main as create_monte_carlo_var_gen_input_csvs_main,
+)
+
+VAR_PROFILES_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/var_profiles/pudl_ra_toolkit_var_profiles.csv"
+)
+VAR_UNITS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/user_defined_var_project_units.csv"
 )
 
 
@@ -171,6 +181,85 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
             "--quiet",
         ]
         create_monte_carlo_var_gen_input_csvs_main(args)
+
+    def make_out_dir(self):
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        return out_dir.name
+
+    def read_outputs(self, out_dir):
+        return {
+            f: pd.read_csv(os.path.join(out_dir, f))
+            for f in sorted(os.listdir(out_dir))
+            if f.endswith(".csv")
+        }
+
+    def assert_tables_row_counts(self, expected_by_table):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table, expected in expected_by_table.items():
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0],
+                expected,
+                table,
+            )
+
+    def test_profile_csv_replaces_stored_profiles_for_the_run(self):
+        """Profiles passed as CSVs are used instead of the stored ones by
+        every worker process, and nothing is stored."""
+        common_args = [
+            "--database",
+            self.db_path,
+            "--variable_generator_profile_scenario_id",
+            "1",
+            "--variable_generator_profile_scenario_name",
+            "test",
+            "--overwrite",
+            "--n_parallel_projects",
+            "2",
+            "--quiet",
+        ]
+        stored_dir = self.make_out_dir()
+        create_monte_carlo_var_gen_input_csvs_main(
+            common_args + ["--output_directory", stored_dir]
+        )
+
+        csv_dir = self.make_out_dir()
+        profiles = pd.read_csv(VAR_PROFILES_CSV)
+        profiles_csv = os.path.join(csv_dir, "half_profiles.csv")
+        profiles.assign(value=profiles["value"] * 0.5).to_csv(profiles_csv, index=False)
+        out_dir = self.make_out_dir()
+        create_monte_carlo_var_gen_input_csvs_main(
+            common_args
+            + [
+                "--output_directory",
+                out_dir,
+                "--variable_generator_profile_input_csv",
+                profiles_csv,
+                "--units_input_csv",
+                VAR_UNITS_CSV,
+            ]
+        )
+
+        stored = self.read_outputs(stored_dir)
+        halved = self.read_outputs(out_dir)
+        self.assertEqual(list(halved), list(stored))
+        self.assertTrue(stored)
+        for f in stored:
+            self.assertFalse(stored[f].empty, f)
+            pd.testing.assert_series_equal(
+                halved[f]["cap_factor"],
+                stored[f]["cap_factor"] * 0.5,
+                check_exact=False,
+                rtol=1e-9,
+                obj=f,
+            )
+        self.assert_tables_row_counts(
+            {
+                "raw_data_var_profiles": len(profiles),
+                "raw_data_var_project_units": len(pd.read_csv(VAR_UNITS_CSV)),
+            }
+        )
 
     @classmethod
     def tearDownClass(cls):

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -21,6 +22,15 @@ import pandas as pd
 from db.create_database import main as create_database_main
 from ra_toolkit.project.availability.weather_derates.create_sync_gen_weather_derate_input_csvs import (
     main as create_sync_gen_weather_derate_input_csvs_main,
+)
+
+DERATES_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/availability"
+    "/user_defined_weather_derates.csv"
+)
+UNIT_PARAMS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/availability"
+    "/user_defined_unit_availability_params.csv"
 )
 
 
@@ -78,21 +88,9 @@ class TestCreateSyncGenWeatherDerateInputCsvs(unittest.TestCase):
         of running 1 through 8760."""
         out_dir = tempfile.TemporaryDirectory()
         self.addCleanup(out_dir.cleanup)
-        # Own scratch DB: the raw CSVs are loaded again here and the raw
-        # tables have UNIQUE constraints
-        db_path = os.path.join(out_dir.name, "study_year_test.db")
-        create_database_main(
-            [
-                "--database",
-                db_path,
-                "--db_schema",
-                "../ra_toolkit/raw_data_db_schema.sql",
-                "--quiet",
-            ]
-        )
         args = [
             "--database",
-            db_path,
+            self.db_path,
             "--availability_profile_input_csv",
             "./csvs_test_examples/raw_data_ra_toolkit/project/availability/user_defined_weather_derates.csv",
             "--units_input_csv",
@@ -180,6 +178,69 @@ class TestCreateSyncGenWeatherDerateInputCsvs(unittest.TestCase):
                 ]
             )
         self.assertEqual(os.listdir(derate_dir), [])
+
+    def make_out_dir(self):
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        return out_dir.name
+
+    def read_outputs(self, out_dir):
+        return {
+            f: pd.read_csv(os.path.join(out_dir, f))
+            for f in sorted(os.listdir(out_dir))
+            if f.endswith(".csv")
+        }
+
+    def assert_tables_row_counts(self, expected_by_table):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table, expected in expected_by_table.items():
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0],
+                expected,
+                table,
+            )
+
+    def test_input_csvs_are_not_stored(self):
+        """Rerunning with the same input CSVs gives the same profiles (no
+        unique-constraint errors), and nothing is stored."""
+        outputs = []
+        for _ in range(2):
+            out_dir = self.make_out_dir()
+            create_sync_gen_weather_derate_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--availability_profile_input_csv",
+                    DERATES_CSV,
+                    "--units_input_csv",
+                    UNIT_PARAMS_CSV,
+                    "--output_directory",
+                    out_dir,
+                    "--exogenous_availability_weather_scenario_id",
+                    "1",
+                    "--exogenous_availability_weather_scenario_name",
+                    "test",
+                    "--n_parallel_projects",
+                    "2",
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
+            outputs.append(self.read_outputs(out_dir))
+
+        self.assertTrue(outputs[0])
+        self.assertEqual(list(outputs[1]), list(outputs[0]))
+        # Some projects have no derates other than 1
+        self.assertTrue(any(not df.empty for df in outputs[0].values()))
+        for f in outputs[0]:
+            pd.testing.assert_frame_equal(outputs[1][f], outputs[0][f], obj=f)
+        self.assert_tables_row_counts(
+            {
+                "raw_data_availability_profiles": 0,
+                "raw_data_unit_availability_params": 0,
+            }
+        )
 
     @classmethod
     def tearDownClass(cls):

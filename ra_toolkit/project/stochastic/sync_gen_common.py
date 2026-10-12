@@ -1,4 +1,5 @@
 # Copyright 2016-2023 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -19,6 +20,7 @@ from sqlite3 import Connection
 
 import pandas as pd
 
+from ra_toolkit.common_methods import attach_run_inputs
 from ra_toolkit.project.stochastic.iterations import create_iterations_csv
 from db.common_functions import connect_to_database
 
@@ -88,15 +90,20 @@ def get_sync_project_pool_and_make_profile_csvs(
     print_default_values,
     default_value,
     allow_projects_without_data=False,
+    run_inputs=None,
 ):
     """
     :param allow_projects_without_data: if True, projects none of whose units
         has data are allowed (e.g., no weather derate means a derate of 1);
         a unit without data in a project whose other units have data is
         always an error
+    :param run_inputs: the run's input CSVs (see run_input_tables), which
+        take the place of the raw tables' contents
     """
     conn = connect_to_database(db_path=db_path)
     try:
+        # The check reads the run's inputs, so attach them first
+        attach_run_inputs(conn=conn, run_inputs=run_inputs)
         check_units_have_data(
             conn=conn,
             raw_data_table_name=raw_data_table_name,
@@ -131,6 +138,7 @@ def get_sync_project_pool_and_make_profile_csvs(
                 include_hydro_iteration_column,
                 print_default_values,
                 default_value,
+                run_inputs,
             ]
             for prj in projects
         ]
@@ -161,6 +169,7 @@ def create_project_profile_csv(
     include_hydro_iteration_column,
     print_default_values,
     default_value,
+    run_inputs=None,
 ):
     """
     Timepoint IDs are the hour of the (historical) year, 1 through 8760/8784,
@@ -169,6 +178,7 @@ def create_project_profile_csv(
     steps use.
     """
     conn = connect_to_database(db_path=db_path)
+    attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
     # Get the weighted value for each of the project's constituent units,
     # get the UNION of these tables, and then find the project value
@@ -267,6 +277,7 @@ def create_project_profile_csv_pool(pool_datum):
         include_hydro_iteration_column,
         print_default_values,
         default_value,
+        run_inputs,
     ] = pool_datum
 
     create_project_profile_csv(
@@ -286,4 +297,5 @@ def create_project_profile_csv_pool(pool_datum):
         include_hydro_iteration_column=include_hydro_iteration_column,
         print_default_values=print_default_values,
         default_value=default_value,
+        run_inputs=run_inputs,
     )

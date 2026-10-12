@@ -1,4 +1,5 @@
 # Copyright 2016-2025 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -16,6 +17,7 @@ from multiprocessing import current_process, get_context
 import os.path
 import pandas as pd
 
+from ra_toolkit.common_methods import attach_run_inputs
 from ra_toolkit.project.stochastic.iterations import (
     create_iterations_csv,
 )
@@ -46,8 +48,10 @@ def get_monte_carlo_timeseries_project_pool_and_make_profile_csvs(
     print_default_values,
     default_value,
     no_hydro_iteration=False,
+    run_inputs=None,
 ):
     conn = connect_to_database(db_path=db_path)
+    attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
     # Get project units and their weights and timeseries
     df = pd.read_sql(f"""SELECT * FROM {units_table};""", conn)
@@ -110,6 +114,7 @@ def get_monte_carlo_timeseries_project_pool_and_make_profile_csvs(
                 print_default_values,
                 default_value,
                 no_hydro_iteration,
+                run_inputs,
             ]
             for timeseries_name in timeseries_project_unit_dict.keys()
             for project in timeseries_project_unit_dict[timeseries_name].keys()
@@ -150,9 +155,11 @@ def create_project_profile_csv(
     print_default_values,
     default_value,
     no_hydro_iteration=False,
+    run_inputs=None,
 ):
     # Connect to database
     conn = connect_to_database(db_path=db_path)
+    attach_run_inputs(conn=conn, run_inputs=run_inputs)
     c = conn.cursor()
 
     # Get all the draws
@@ -272,6 +279,7 @@ def create_project_profile_csv_pool(pool_datum):
         print_default_values,
         default_value,
         no_hydro_iteration,
+        run_inputs,
     ] = pool_datum
 
     create_project_profile_csv(
@@ -291,4 +299,5 @@ def create_project_profile_csv_pool(pool_datum):
         print_default_values=print_default_values,
         default_value=default_value,
         no_hydro_iteration=no_hydro_iteration,
+        run_inputs=run_inputs,
     )

@@ -41,8 +41,9 @@ Load forecasts and multiple study years
 The load data and the load zone/unit mapping can instead be passed as CSVs
 for a single run with ``--load_profile_input_csv`` and ``--units_input_csv``
 (same columns as ``raw_data_system_load`` and ``user_defined_load_zone_units``).
-They are loaded into temporary tables that take the place of those tables for
-the run only; nothing is written to the database. This is how to use several
+They are loaded into a scratch database that takes the place of those tables
+for the run only; nothing is written to the raw database. The variable
+generation profile and weather derate steps take their inputs the same way. This is how to use several
 load forecasts -- for different study years, or several for the same study
 year -- with one raw database: run this step once per forecast, each time
 with its own CSV and its own load scenario ids. The weather draws only fix
@@ -165,7 +166,7 @@ from gridpath.common_functions import get_version_parser
 import os.path
 import pandas as pd
 
-from ra_toolkit.common_methods import shadow_table_with_csv
+from ra_toolkit.common_methods import attach_run_inputs, run_input_tables
 from ra_toolkit.load.common_methods import (
     create_load_scenario_csv,
     create_load_components_scenario_csv,
@@ -468,12 +469,19 @@ def create_load_levels_csv(
         ).fetchall()
     ]
 
-    query = f"""
-        WITH zone_order AS (
-            SELECT load_zone, MIN(rowid) AS first_row
-            FROM user_defined_load_zone_units
-            GROUP BY load_zone
+    # Zones in their order of first appearance (a plain scan, so this also
+    # works when the table is a run-input view, which has no rowid)
+    zones = list(
+        dict.fromkeys(
+            row[0]
+            for row in conn.execute(
+                "SELECT load_zone FROM user_defined_load_zone_units;"
+            )
         )
+    )
+    zone_order_sql = " ".join("WHEN ? THEN " + str(n) for n in range(len(zones)))
+
+    query = f"""
         SELECT u.load_zone, w.weather_iteration, {stage_id} AS stage_id,
         {study_year}*10000+(w.draw_number-1)*24+l.hour_of_day AS timepoint,
         '{load_component_name}' AS load_component,
@@ -485,13 +493,12 @@ def create_load_levels_csv(
         AND l.day_of_month = w.load_day_of_month
         JOIN user_defined_load_zone_units AS u
         ON u.unit = l.unit
-        JOIN zone_order AS z
-        ON z.load_zone = u.load_zone
         WHERE w.weather_bins_id = ?
         AND w.weather_draws_id = ?
         AND w.weather_iteration = ?
         GROUP BY u.load_zone, w.draw_number, l.hour_of_day
-        ORDER BY w.draw_number, z.first_row, l.hour_of_day
+        ORDER BY w.draw_number, CASE u.load_zone {zone_order_sql} END,
+        l.hour_of_day
         ;
         """
 
@@ -499,7 +506,7 @@ def create_load_levels_csv(
         df = pd.read_sql(
             query,
             con=conn,
-            params=(weather_bins_id, weather_draws_id, weather_iteration),
+            params=(weather_bins_id, weather_draws_id, weather_iteration, *zones),
         )
         if not os.path.exists(filename) or (overwrite_load_levels_csv and n == 0):
             mode = "w"
@@ -531,58 +538,54 @@ def main(args=None):
         os.path.join(parsed_args.output_directory, "load_levels"), exist_ok=True
     )
 
-    conn = connect_to_database(db_path=parsed_args.database)
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
+        db_path=parsed_args.database,
+        csv_by_table={
+            "raw_data_system_load": parsed_args.load_profile_input_csv,
+            "user_defined_load_zone_units": parsed_args.units_input_csv,
+        },
+    ) as run_inputs:
+        conn = connect_to_database(db_path=parsed_args.database)
 
-    try:
-        # Run-specific inputs shadow the raw tables for this connection only
-        if parsed_args.load_profile_input_csv is not None:
-            shadow_table_with_csv(
-                conn=conn,
-                table="raw_data_system_load",
-                csv_path=parsed_args.load_profile_input_csv,
-            )
-        if parsed_args.units_input_csv is not None:
-            shadow_table_with_csv(
-                conn=conn,
-                table="user_defined_load_zone_units",
-                csv_path=parsed_args.units_input_csv,
-            )
+        try:
+            attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
-        if not parsed_args.skip_load_scenario:
-            create_load_scenario_csv(
-                output_directory=parsed_args.output_directory,
-                load_scenario_id=parsed_args.load_scenario_id,
-                load_scenario_name=parsed_args.load_scenario_name,
-                load_components_scenario_id=parsed_args.load_components_scenario_id,
-                load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-                overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
-            )
+            if not parsed_args.skip_load_scenario:
+                create_load_scenario_csv(
+                    output_directory=parsed_args.output_directory,
+                    load_scenario_id=parsed_args.load_scenario_id,
+                    load_scenario_name=parsed_args.load_scenario_name,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
+                )
 
-        if not parsed_args.skip_load_components:
-            create_load_components_scenario_csv(
-                conn=conn,
-                output_directory=parsed_args.output_directory,
-                load_component_name=parsed_args.load_component,
-                load_components_scenario_id=parsed_args.load_components_scenario_id,
-                load_components_scenario_name=parsed_args.load_components_scenario_name,
-                overwrite_load_components_csv=parsed_args.load_components_overwrite,
-            )
+            if not parsed_args.skip_load_components:
+                create_load_components_scenario_csv(
+                    conn=conn,
+                    output_directory=parsed_args.output_directory,
+                    load_component_name=parsed_args.load_component,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_components_scenario_name=parsed_args.load_components_scenario_name,
+                    overwrite_load_components_csv=parsed_args.load_components_overwrite,
+                )
 
-        if not parsed_args.skip_load_levels:
-            create_load_levels_csv(
-                conn=conn,
-                weather_bins_id=parsed_args.weather_bins_id,
-                weather_draws_id=parsed_args.weather_draws_id,
-                output_directory=parsed_args.output_directory,
-                load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-                load_levels_scenario_name=parsed_args.load_levels_scenario_name,
-                stage_id=parsed_args.stage_id,
-                study_year=int(parsed_args.study_year),
-                load_component_name=parsed_args.load_component,
-                overwrite_load_levels_csv=parsed_args.load_levels_overwrite,
-            )
-    finally:
-        conn.close()
+            if not parsed_args.skip_load_levels:
+                create_load_levels_csv(
+                    conn=conn,
+                    weather_bins_id=parsed_args.weather_bins_id,
+                    weather_draws_id=parsed_args.weather_draws_id,
+                    output_directory=parsed_args.output_directory,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    load_levels_scenario_name=parsed_args.load_levels_scenario_name,
+                    stage_id=parsed_args.stage_id,
+                    study_year=int(parsed_args.study_year),
+                    load_component_name=parsed_args.load_component,
+                    overwrite_load_levels_csv=parsed_args.load_levels_overwrite,
+                )
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

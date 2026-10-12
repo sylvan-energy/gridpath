@@ -1,4 +1,5 @@
 # Copyright 2016-2024 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -30,13 +31,20 @@ Input prerequisites
 ===================
 
 This module assumes the following raw input database tables have been populated:
-    * raw_data_availability_profiles
-    * raw_data_unit_availability_params
+    * raw_data_availability_profiles (unless ``availability_profile_input_csv`` is given)
+    * raw_data_unit_availability_params (unless ``units_input_csv`` is given)
+
+``availability_profile_input_csv`` and ``units_input_csv`` (same columns as
+those tables) take the place of the tables' contents for this run only; nothing
+is written to the database. Use them to run the step once per input case
+against one raw database.
 
 =========
 Settings
 =========
     * database
+    * availability_profile_input_csv
+    * units_input_csv
     * output_directory
     * exogenous_availability_weather_scenario_id
     * exogenous_availability_weather_scenario_name
@@ -65,8 +73,7 @@ from multiprocessing import get_context
 import os.path
 import sys
 
-from db.common_functions import connect_to_database
-from db.common_functions import read_and_import_csv
+from ra_toolkit.common_methods import run_input_tables
 from ra_toolkit.project.stochastic.sync_gen_common import (
     get_sync_project_pool_and_make_profile_csvs,
 )
@@ -91,17 +98,19 @@ def parse_arguments(args):
         "-av_csv",
         "--availability_profile_input_csv",
         default=None,
-        help="""Path to the availability profiles CSV file to load into the 
-        database. If not specified, data will be assumed to have been
-        already loaded into the database.""",
+        help="""Path to a CSV with the raw_data_availability_profiles columns to use
+        instead of that table's contents for this run only (e.g., profiles for a different weather or build-out case). Nothing is
+        written to the database. If not specified, the raw_data_availability_profiles table is
+        used.""",
     )
     parser.add_argument(
         "-u_csv",
         "--units_input_csv",
         default=None,
-        help="""Path to the unit availability params CSV file to load into the 
-        database. If not specified, data will be assumed to have been
-        already loaded into the database.""",
+        help="""Path to a CSV with the raw_data_unit_availability_params columns to use
+        instead of that table's contents for this run only. Nothing is
+        written to the database. If not specified, the raw_data_unit_availability_params table is
+        used.""",
     )
     parser.add_argument("-out_dir", "--output_directory")
     parser.add_argument(
@@ -172,47 +181,36 @@ def main(args=None):
 
     os.makedirs(parsed_args.output_directory, exist_ok=True)
 
-    conn = connect_to_database(db_path=parsed_args.database)
-
-    # ### Load data from CSV
-    if parsed_args.availability_profile_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.availability_profile_input_csv,
-            table="raw_data_availability_profiles",
-        )
-
-    if parsed_args.units_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.units_input_csv,
-            table="raw_data_unit_availability_params",
-        )
-
-    conn.commit()
-    conn.close()
-
-    get_sync_project_pool_and_make_profile_csvs(
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
         db_path=parsed_args.database,
-        param_name="availability_derate_weather",
-        raw_data_table_name="raw_data_availability_profiles",
-        raw_data_units_table_name="raw_data_unit_availability_params",
-        profile_scenario_id=parsed_args.exogenous_availability_weather_scenario_id,
-        profile_scenario_name=parsed_args.exogenous_availability_weather_scenario_name,
-        stage_id=parsed_args.stage_id,
-        study_year=int(parsed_args.study_year),
-        output_directory=parsed_args.output_directory,
-        overwrite=parsed_args.overwrite,
-        varies_by_weather=1,
-        varies_by_hydro=0,
-        include_hydro_iteration_column=False,
-        n_parallel_projects=parsed_args.n_parallel_projects,
-        print_default_values=parsed_args.print_ones,
-        default_value=1,
-        # Units with no weather derate data at all (e.g., batteries) have no
-        # weather derate
-        allow_projects_without_data=True,
-    )
+        csv_by_table={
+            "raw_data_availability_profiles": parsed_args.availability_profile_input_csv,
+            "raw_data_unit_availability_params": parsed_args.units_input_csv,
+        },
+    ) as run_inputs:
+        get_sync_project_pool_and_make_profile_csvs(
+            db_path=parsed_args.database,
+            param_name="availability_derate_weather",
+            raw_data_table_name="raw_data_availability_profiles",
+            raw_data_units_table_name="raw_data_unit_availability_params",
+            profile_scenario_id=parsed_args.exogenous_availability_weather_scenario_id,
+            profile_scenario_name=parsed_args.exogenous_availability_weather_scenario_name,
+            stage_id=parsed_args.stage_id,
+            study_year=int(parsed_args.study_year),
+            output_directory=parsed_args.output_directory,
+            overwrite=parsed_args.overwrite,
+            varies_by_weather=1,
+            varies_by_hydro=0,
+            include_hydro_iteration_column=False,
+            n_parallel_projects=parsed_args.n_parallel_projects,
+            print_default_values=parsed_args.print_ones,
+            default_value=1,
+            # Units with no weather derate data at all (e.g., batteries) have
+            # no weather derate
+            allow_projects_without_data=True,
+            run_inputs=run_inputs,
+        )
 
 
 if __name__ == "__main__":

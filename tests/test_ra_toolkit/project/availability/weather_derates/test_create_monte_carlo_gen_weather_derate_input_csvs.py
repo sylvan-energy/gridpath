@@ -18,6 +18,8 @@ import sqlite3
 import tempfile
 import unittest
 
+import pandas as pd
+
 from db.create_database import main as create_database_main
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
@@ -27,6 +29,15 @@ from ra_toolkit.temporal.create_monte_carlo_weather_draw_profiles import (
 )
 from ra_toolkit.project.availability.weather_derates.create_monte_carlo_gen_weather_derate_input_csvs import (
     main as create_monte_carlo_gen_weather_derate_input_csvs_main,
+)
+
+DERATES_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/availability"
+    "/user_defined_weather_derates.csv"
+)
+UNIT_PARAMS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/availability"
+    "/user_defined_unit_availability_params.csv"
 )
 
 
@@ -117,15 +128,29 @@ class TestCreateMonteCarloGenWeatherDerateInputCsvs(unittest.TestCase):
 
     def test_csv_loading_flags(self):
         """The step's --availability_profile_input_csv and --units_input_csv
-        flags load the raw tables (regression: main() read a nonexistent
-        parsed_args.input_csv). The rows are deleted and reloaded from the
-        same fixtures, so the shared class database ends up unchanged, and
-        the derates written must match the committed ones."""
+        flags are read (regression: main() read a nonexistent
+        parsed_args.input_csv). The stored rows are deleted, so the derates
+        can only match the committed ones if the step reads the CSVs; the
+        stored rows are restored afterwards for the other tests."""
+        tables = [
+            "raw_data_availability_profiles",
+            "raw_data_unit_availability_params",
+        ]
         conn = sqlite3.connect(self.db_path)
-        conn.execute("DELETE FROM raw_data_availability_profiles;")
-        conn.execute("DELETE FROM raw_data_unit_availability_params;")
+        stored = {t: pd.read_sql(f"SELECT * FROM {t};", conn) for t in tables}
+        for t in tables:
+            conn.execute(f"DELETE FROM {t};")
         conn.commit()
         conn.close()
+
+        def restore_stored_rows():
+            restore_conn = sqlite3.connect(self.db_path)
+            for t, df in stored.items():
+                df.to_sql(t, restore_conn, if_exists="append", index=False)
+            restore_conn.commit()
+            restore_conn.close()
+
+        self.addCleanup(restore_stored_rows)
 
         with tempfile.TemporaryDirectory() as out_dir:
             args = [
@@ -170,6 +195,75 @@ class TestCreateMonteCarloGenWeatherDerateInputCsvs(unittest.TestCase):
                     ),
                     f,
                 )
+
+    def make_out_dir(self):
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        return out_dir.name
+
+    def read_outputs(self, out_dir):
+        return {
+            f: pd.read_csv(os.path.join(out_dir, f))
+            for f in sorted(os.listdir(out_dir))
+            if f.endswith(".csv")
+        }
+
+    def assert_tables_row_counts(self, expected_by_table):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table, expected in expected_by_table.items():
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0],
+                expected,
+                table,
+            )
+
+    def test_input_csvs_match_stored_inputs(self):
+        """Passing the stored derates and unit parameters as CSVs gives the
+        same profiles from every worker process, and nothing is stored."""
+        common_args = [
+            "--database",
+            self.db_path,
+            "--exogenous_availability_weather_scenario_id",
+            "1",
+            "--exogenous_availability_weather_scenario_name",
+            "test",
+            "--overwrite",
+            "--n_parallel_projects",
+            "2",
+            "--quiet",
+        ]
+        stored_dir = self.make_out_dir()
+        create_monte_carlo_gen_weather_derate_input_csvs_main(
+            common_args + ["--output_directory", stored_dir]
+        )
+        csv_dir = self.make_out_dir()
+        create_monte_carlo_gen_weather_derate_input_csvs_main(
+            common_args
+            + [
+                "--output_directory",
+                csv_dir,
+                "--availability_profile_input_csv",
+                DERATES_CSV,
+                "--units_input_csv",
+                UNIT_PARAMS_CSV,
+            ]
+        )
+
+        stored = self.read_outputs(stored_dir)
+        self.assertTrue(stored)
+        from_csvs = self.read_outputs(csv_dir)
+        self.assertEqual(list(from_csvs), list(stored))
+        # Some projects have no derates other than 1
+        self.assertTrue(any(not df.empty for df in stored.values()))
+        for f in stored:
+            pd.testing.assert_frame_equal(from_csvs[f], stored[f], obj=f)
+        self.assert_tables_row_counts(
+            {
+                "raw_data_availability_profiles": len(pd.read_csv(DERATES_CSV)),
+                "raw_data_unit_availability_params": len(pd.read_csv(UNIT_PARAMS_CSV)),
+            }
+        )
 
     @classmethod
     def tearDownClass(cls):
