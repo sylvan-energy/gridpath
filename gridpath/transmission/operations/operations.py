@@ -234,130 +234,53 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
         conn=db, cursor=c, sql=del_sql, data=(scenario_id,), many=False
     )
 
-    # Aggregate imports/exports by period, load zone, and spinup_or_lookahead
+    # Aggregate imports/exports by iteration, period, load zone, and
+    # spinup_or_lookahead. Each line contributes to the zones at both of its
+    # ends: positive flows are exports from the from-zone and imports to the
+    # to-zone, negative flows the reverse. The two ends are stacked rather
+    # than joined, as spinup_or_lookahead is NULL when a scenario has no
+    # spinup or lookahead timepoints and NULL never matches in a join.
     agg_sql = """
         INSERT INTO results_transmission_imports_exports_agg
-        (scenario_id, subproblem_id, stage_id, period, 
-        load_zone, spinup_or_lookahead, imports, exports)
-        
-        SELECT scenario_id, subproblem_id, stage_id, period, load_zone,
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone, spinup_or_lookahead,
+        imports, exports)
+
+        SELECT scenario_id, weather_iteration, hydro_iteration,
+        availability_iteration, subproblem_id, stage_id, period, load_zone,
         spinup_or_lookahead,
-        (IFNULL(imports_pos_dir,0) + IFNULL(imports_neg_dir,0)) AS imports,
-        (IFNULL(exports_pos_dir,0) + IFNULL(exports_neg_dir,0)) AS exports
-        
+        SUM(imports) AS imports,
+        SUM(exports) AS exports
+
         FROM (
-        
-        -- dummy required to make sure all load zones are included 
-        -- (SQLite cannot do full outer join)
-        
-        SELECT DISTINCT scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead
-        FROM (
-            SELECT scenario_id, subproblem_id, stage_id, period, load_zone, 
-            spinup_or_lookahead
-            FROM (
-                (SELECT DISTINCT scenario_id, subproblem_id, stage_id, period, 
-                load_zone_to AS load_zone, spinup_or_lookahead
-                FROM results_transmission_timepoint
-                WHERE scenario_id = ?) AS dummy
-                
-                LEFT JOIN 
-                
-                (SELECT DISTINCT scenario_id, subproblem_id, stage_id, period, 
-                load_zone_from AS load_zone, spinup_or_lookahead
-                FROM results_transmission_timepoint
-                WHERE scenario_id = ?) AS dummy2
-                USING (scenario_id, subproblem_id, stage_id, period, load_zone,
-                spinup_or_lookahead)
-            ) AS left_join1
-            
+            SELECT scenario_id, weather_iteration, hydro_iteration,
+            availability_iteration, subproblem_id, stage_id, period,
+            load_zone_to AS load_zone, spinup_or_lookahead,
+            MAX(transmission_flow_mw, 0) * timepoint_weight
+            * number_of_hours_in_timepoint AS imports,
+            MAX(-transmission_flow_mw, 0) * timepoint_weight
+            * number_of_hours_in_timepoint AS exports
+            FROM results_transmission_timepoint
+            WHERE scenario_id = ?
+
             UNION ALL
-        
-            SELECT scenario_id, subproblem_id, stage_id, period, load_zone,
-            spinup_or_lookahead
-            FROM (
-                (SELECT DISTINCT scenario_id, subproblem_id, stage_id, period, 
-                load_zone_from AS load_zone, spinup_or_lookahead
-                FROM results_transmission_timepoint
-                WHERE scenario_id = ?) AS dummy3
-                
-                LEFT JOIN 
-                
-                (SELECT DISTINCT scenario_id, subproblem_id, stage_id, period, 
-                load_zone_to AS load_zone, spinup_or_lookahead
-                FROM results_transmission_timepoint
-                WHERE scenario_id = ?) AS dummy4
-                USING (scenario_id, subproblem_id, stage_id, period, load_zone,
-                spinup_or_lookahead)
-            
-            ) AS left_join2
-        
-        ) AS outer_join_table
-        
-        ) AS distinct_outer_join_table
-                        
-        LEFT JOIN
-        
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
-        load_zone_to AS load_zone, spinup_or_lookahead,
-        SUM(transmission_flow_mw * timepoint_weight * 
-        number_of_hours_in_timepoint) AS imports_pos_dir
-        FROM results_transmission_timepoint
-        WHERE transmission_flow_mw > 0
-        AND scenario_id = ?
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone, 
-        spinup_or_lookahead) 
-        AS imports_pos_dir
-        USING (scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead)
-        
-        LEFT JOIN
-        
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
-        load_zone_from AS load_zone, spinup_or_lookahead,
-        SUM(transmission_flow_mw * timepoint_weight * 
-        number_of_hours_in_timepoint) AS exports_pos_dir
-        FROM results_transmission_timepoint
-        WHERE transmission_flow_mw > 0
-        AND scenario_id = ?
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone, 
-        spinup_or_lookahead) 
-        AS exports_pos_dir
-        USING (scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead)
-        
-        LEFT JOIN
-        
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
-        load_zone_from AS load_zone, spinup_or_lookahead,
-        -SUM(transmission_flow_mw * timepoint_weight * 
-        number_of_hours_in_timepoint) AS imports_neg_dir
-        FROM results_transmission_timepoint
-        WHERE transmission_flow_mw < 0
-        AND scenario_id = ?
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead) 
-        AS imports_neg_dir
-        USING (scenario_id, subproblem_id, stage_id,period, load_zone,
-        spinup_or_lookahead)
-        
-        LEFT JOIN
-        
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
-        load_zone_to AS load_zone, spinup_or_lookahead,
-        -SUM(transmission_flow_mw * timepoint_weight * 
-        number_of_hours_in_timepoint) AS exports_neg_dir
-        FROM results_transmission_timepoint
-        WHERE transmission_flow_mw < 0
-        AND scenario_id = ?
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead) 
-        AS exports_neg_dir
-        USING (scenario_id, subproblem_id, stage_id, period, load_zone,
-        spinup_or_lookahead)
-        
-        ORDER BY subproblem_id, stage_id, period, load_zone, spinup_or_lookahead
+
+            SELECT scenario_id, weather_iteration, hydro_iteration,
+            availability_iteration, subproblem_id, stage_id, period,
+            load_zone_from AS load_zone, spinup_or_lookahead,
+            MAX(-transmission_flow_mw, 0) * timepoint_weight
+            * number_of_hours_in_timepoint AS imports,
+            MAX(transmission_flow_mw, 0) * timepoint_weight
+            * number_of_hours_in_timepoint AS exports
+            FROM results_transmission_timepoint
+            WHERE scenario_id = ?
+        ) AS imports_exports_by_line_end
+
+        GROUP BY scenario_id, weather_iteration, hydro_iteration,
+        availability_iteration, subproblem_id, stage_id, period, load_zone,
+        spinup_or_lookahead
         ;"""
 
-    scenario_ids = tuple([scenario_id] * 8)
-    spin_on_database_lock(conn=db, cursor=c, sql=agg_sql, data=scenario_ids, many=False)
+    spin_on_database_lock(
+        conn=db, cursor=c, sql=agg_sql, data=(scenario_id, scenario_id), many=False
+    )

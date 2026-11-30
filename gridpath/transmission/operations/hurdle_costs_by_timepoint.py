@@ -438,14 +438,15 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
     # lookahead timepoints, is grouped rather than compared.
     agg_sql = """
         INSERT INTO results_transmission_hurdle_costs_by_timepoint_agg
-        (scenario_id, subproblem_id, stage_id, timepoint, load_zone,
-        spinup_or_lookahead, tx_hurdle_cost_by_timepoint)
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, timepoint, load_zone, spinup_or_lookahead, tx_hurdle_cost_by_timepoint)
 
-        SELECT scenario_id, subproblem_id, stage_id, timepoint, load_zone,
-        spinup_or_lookahead, SUM(hurdle_cost) AS tx_hurdle_cost_by_timepoint
+        SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, timepoint, load_zone, spinup_or_lookahead, SUM(hurdle_cost) AS tx_hurdle_cost_by_timepoint
 
         FROM (
-            SELECT scenario_id, subproblem_id, stage_id, timepoint,
+            SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+            subproblem_id, stage_id, timepoint,
             load_zone_to AS load_zone, spinup_or_lookahead,
             hurdle_cost_by_timepoint_positive_direction * timepoint_weight
             * number_of_hours_in_timepoint AS hurdle_cost
@@ -454,7 +455,8 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
 
             UNION ALL
 
-            SELECT scenario_id, subproblem_id, stage_id, timepoint,
+            SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+            subproblem_id, stage_id, timepoint,
             load_zone_from AS load_zone, spinup_or_lookahead,
             hurdle_cost_by_timepoint_negative_direction * timepoint_weight
             * number_of_hours_in_timepoint AS hurdle_cost
@@ -462,8 +464,8 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
             WHERE scenario_id = ?
         ) AS hurdle_costs_by_destination_zone
 
-        GROUP BY scenario_id, subproblem_id, stage_id, timepoint, load_zone,
-        spinup_or_lookahead
+        GROUP BY scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, timepoint, load_zone, spinup_or_lookahead
         ;"""
 
     spin_on_database_lock(
