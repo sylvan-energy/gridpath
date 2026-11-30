@@ -40,7 +40,6 @@ from pyomo.environ import (
 )
 import warnings
 
-from db.common_functions import spin_on_database_lock
 from gridpath.auxiliary.auxiliary import (
     subset_init_by_param_value,
     subset_init_by_set_membership,
@@ -70,6 +69,7 @@ from gridpath.project.operations.operational_types.common_functions import (
     validate_opchars,
     validate_var_profiles,
     load_optype_model_data,
+    aggregate_variable_curtailment,
 )
 from gridpath.common_functions import create_results_df
 
@@ -716,57 +716,7 @@ def process_model_results(db, c, scenario_id, subscenarios, quiet):
     :param quiet:
     :return:
     """
-    if not quiet:
-        print("aggregate variable curtailment")
-
-    # Delete old aggregated variable curtailment results
-    del_sql = """
-        DELETE FROM results_project_curtailment_variable_periodagg 
-        WHERE scenario_id = ?;
-        """
-    spin_on_database_lock(
-        conn=db, cursor=c, sql=del_sql, data=(scenario_id,), many=False
-    )
-
-    # Aggregate variable curtailment (just scheduled curtailment)
-    insert_sql = """
-        INSERT INTO results_project_curtailment_variable_periodagg
-        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
-        subproblem_id, stage_id, period, timepoint,
-        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
-        load_zone, scheduled_curtailment_mw)
-        SELECT
-        scenario_id, weather_iteration, hydro_iteration, availability_iteration,
-        subproblem_id, stage_id, period, timepoint,
-        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
-        load_zone, scheduled_curtailment_mw
-        FROM (
-            SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
-            subproblem_id, stage_id, period,
-            timepoint, timepoint_weight, number_of_hours_in_timepoint,
-            load_zone, 
-            sum(scheduled_curtailment_mw) AS scheduled_curtailment_mw
-            FROM results_project_timepoint
-            WHERE operational_type = 'gen_var'
-            GROUP BY scenario_id, weather_iteration, hydro_iteration, availability_iteration,
-            subproblem_id, stage_id, timepoint, load_zone
-        ) as agg_curtailment_tbl
-        JOIN (
-            SELECT subproblem_id, stage_id, timepoint, month, hour_of_day
-            FROM inputs_temporal
-            WHERE temporal_scenario_id = (
-                SELECT temporal_scenario_id 
-                FROM scenarios
-                WHERE scenario_id = ?
-                )
-        ) as tmp_info_tbl
-        USING (subproblem_id, stage_id, timepoint)
-        WHERE scenario_id = ?
-        ORDER BY subproblem_id, stage_id, load_zone, timepoint;"""
-
-    spin_on_database_lock(
-        conn=db, cursor=c, sql=insert_sql, data=(scenario_id, scenario_id), many=False
-    )
+    aggregate_variable_curtailment(db, c, scenario_id, quiet)
 
 
 # Validation

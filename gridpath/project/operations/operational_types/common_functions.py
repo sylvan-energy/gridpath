@@ -18,6 +18,7 @@ import os.path
 import pandas as pd
 import warnings
 
+from db.common_functions import spin_on_database_lock
 from gridpath.auxiliary.db_interface import directories_to_db_values
 from gridpath.project.common_functions import (
     check_if_boundary_type_and_first_timepoint,
@@ -2004,3 +2005,78 @@ def validate_opchars(
 
     # Return the opchar df (sometimes used for further validations)
     return df
+
+
+# The operational types whose scheduled curtailment goes into
+# results_project_curtailment_variable_periodagg
+VARIABLE_CURTAILMENT_OPERATIONAL_TYPES = ("gen_var", "gen_var_stor_hyb")
+
+
+def aggregate_variable_curtailment(db, c, scenario_id, quiet):
+    """
+    Aggregate the scheduled curtailment of all variable operational types
+    by iteration, subproblem, stage, timepoint, and load zone. The types
+    share the aggregate table (which has no operational type column), so
+    they are aggregated together; each type's module calls this, and the
+    result does not depend on how many times it runs.
+    :param db:
+    :param c:
+    :param scenario_id:
+    :param quiet:
+    :return:
+    """
+    if not quiet:
+        print("aggregate variable curtailment")
+
+    del_sql = """
+        DELETE FROM results_project_curtailment_variable_periodagg
+        WHERE scenario_id = ?;
+        """
+    spin_on_database_lock(
+        conn=db, cursor=c, sql=del_sql, data=(scenario_id,), many=False
+    )
+
+    op_types = ", ".join("?" for _ in VARIABLE_CURTAILMENT_OPERATIONAL_TYPES)
+    insert_sql = f"""
+        INSERT INTO results_project_curtailment_variable_periodagg
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, timepoint,
+        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
+        load_zone, scheduled_curtailment_mw)
+        SELECT
+        scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, timepoint,
+        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
+        load_zone, scheduled_curtailment_mw
+        FROM (
+            SELECT scenario_id, weather_iteration, hydro_iteration,
+            availability_iteration, subproblem_id, stage_id, period,
+            timepoint, timepoint_weight, number_of_hours_in_timepoint,
+            load_zone,
+            SUM(scheduled_curtailment_mw) AS scheduled_curtailment_mw
+            FROM results_project_timepoint
+            WHERE scenario_id = ?
+            AND operational_type IN ({op_types})
+            GROUP BY scenario_id, weather_iteration, hydro_iteration,
+            availability_iteration, subproblem_id, stage_id, timepoint,
+            load_zone
+        ) as agg_curtailment_tbl
+        JOIN (
+            SELECT subproblem_id, stage_id, timepoint, month, hour_of_day
+            FROM inputs_temporal
+            WHERE temporal_scenario_id = (
+                SELECT temporal_scenario_id
+                FROM scenarios
+                WHERE scenario_id = ?
+                )
+        ) as tmp_info_tbl
+        USING (subproblem_id, stage_id, timepoint)
+        ORDER BY subproblem_id, stage_id, load_zone, timepoint;"""
+
+    spin_on_database_lock(
+        conn=db,
+        cursor=c,
+        sql=insert_sql,
+        data=(scenario_id, *VARIABLE_CURTAILMENT_OPERATIONAL_TYPES, scenario_id),
+        many=False,
+    )
