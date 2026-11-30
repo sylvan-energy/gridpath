@@ -152,7 +152,11 @@ class TestTransmissionTimepointResults(unittest.TestCase):
         )
         total = (tx_tmp[cost_columns].sum(axis=1) * weights).sum()
 
-        expected = self.query(
+        expected = self.total_hurdle_cost(scenario_name)
+        self.assertAlmostEqual(total, expected, delta=1e-6 * expected)
+
+    def total_hurdle_cost(self, scenario_name):
+        total = self.query(
             """
             SELECT Total_Hurdle_Cost
             FROM results_system_costs
@@ -161,7 +165,96 @@ class TestTransmissionTimepointResults(unittest.TestCase):
             """,
             params=(scenario_name,),
         )["Total_Hurdle_Cost"].iloc[0]
-        self.assertGreater(expected, 0)
+        self.assertGreater(total, 0)
+        return total
+
+    def period_objective_weights(self, scenario_name):
+        """
+        Years represented x discount factor by period, which together with
+        the timepoint weight and hours (already in the aggregates) give the
+        objective's weighting.
+        """
+        periods = self.read_periods(scenario_name)
+        return (periods["period_end_year"] - periods["period_start_year"]) * periods[
+            "discount_factor"
+        ]
+
+    def line_zones(self, scenario_name):
+        lines = self.query(
+            """
+            SELECT DISTINCT load_zone_from, load_zone_to
+            FROM results_transmission_timepoint
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(scenario_name,),
+        )
+        return set(lines["load_zone_from"]) | set(lines["load_zone_to"])
+
+    def test_hurdle_cost_aggregation_by_period_and_zone(self):
+        """
+        Every zone at either end of a line has a row (the example's line runs
+        Zone1 to Zone2, so neither zone is at both ends), costs go to the
+        destination zone, and the rows add up to Total_Hurdle_Cost.
+        """
+        agg = self.query(
+            """
+            SELECT load_zone, period, spinup_or_lookahead, tx_hurdle_cost
+            FROM results_transmission_hurdle_costs_agg
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(HURDLE_RATES,),
+        )
+        self.assertEqual(set(agg["load_zone"]), self.line_zones(HURDLE_RATES))
+        self.assertTrue(agg["spinup_or_lookahead"].isna().all())
+
+        # The line flows Zone1 to Zone2 in every timepoint
+        by_zone = agg.groupby("load_zone")["tx_hurdle_cost"].sum()
+        self.assertEqual(by_zone["Zone1"], 0)
+        self.assertGreater(by_zone["Zone2"], 0)
+
+        weights = self.period_objective_weights(HURDLE_RATES)
+        total = (agg["tx_hurdle_cost"] * agg["period"].map(weights)).sum()
+        expected = self.total_hurdle_cost(HURDLE_RATES)
+        self.assertAlmostEqual(total, expected, delta=1e-6 * expected)
+
+        # The costs-by-load-zone view picks the aggregate up
+        view = self.query(
+            """
+            SELECT load_zone, period, tx_hurdle_cost
+            FROM results_costs_by_period_load_zone
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(HURDLE_RATES,),
+        ).set_index(["load_zone", "period"])
+        for _, row in agg.iterrows():
+            self.assertAlmostEqual(
+                view.loc[(row["load_zone"], row["period"]), "tx_hurdle_cost"],
+                row["tx_hurdle_cost"],
+                places=6,
+            )
+
+    def test_hurdle_cost_by_timepoint_aggregation_by_timepoint_and_zone(self):
+        agg = self.query(
+            """
+            SELECT load_zone, timepoint, period, tx_hurdle_cost_by_timepoint
+            FROM results_transmission_hurdle_costs_by_timepoint_agg
+            JOIN (
+                SELECT DISTINCT scenario_id, timepoint, period
+                FROM results_transmission_timepoint
+            ) USING (scenario_id, timepoint)
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(HURDLE_RATES_BY_TMP,),
+        )
+        self.assertEqual(set(agg["load_zone"]), self.line_zones(HURDLE_RATES_BY_TMP))
+
+        weights = self.period_objective_weights(HURDLE_RATES_BY_TMP)
+        total = (agg["tx_hurdle_cost_by_timepoint"] * agg["period"].map(weights)).sum()
+        expected = self.total_hurdle_cost(HURDLE_RATES_BY_TMP)
         self.assertAlmostEqual(total, expected, delta=1e-6 * expected)
 
     def test_hurdle_costs_are_exported_and_imported(self):
