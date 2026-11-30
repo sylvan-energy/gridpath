@@ -390,16 +390,19 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
             SELECT fraction_of_hours_in_subproblem
             FROM spinup_or_lookahead_ratios
             WHERE spinup_or_lookahead = 0
-            AND results_transmission_period.scenario_id = 
+            AND results_transmission_period.scenario_id =
             spinup_or_lookahead_ratios.scenario_id
-            AND results_transmission_period.subproblem_id = 
+            AND results_transmission_period.subproblem_id =
             spinup_or_lookahead_ratios.subproblem_id
-            AND results_transmission_period.stage_id = 
+            AND results_transmission_period.stage_id =
             spinup_or_lookahead_ratios.stage_id
-            AND results_transmission_period.period = 
+            AND results_transmission_period.period =
             spinup_or_lookahead_ratios.period
         )
+        WHERE scenario_id = ?
         ;
     """
 
-    spin_on_database_lock(conn=db, cursor=c, sql=update_sql, data=(), many=False)
+    spin_on_database_lock(
+        conn=db, cursor=c, sql=update_sql, data=(scenario_id,), many=False
+    )
