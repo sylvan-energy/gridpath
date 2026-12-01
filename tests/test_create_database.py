@@ -75,6 +75,45 @@ class TestCreateDatabase(unittest.TestCase):
 
             conn.close()
 
+    def test_mod_features_match_scenario_feature_columns(self):
+        """
+        mod_features lists every of_* feature column on the scenarios table
+        (plus the core/data_dependent/optional groupings), and
+        mod_feature_subscenarios names only scenarios-table subscenario
+        columns.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = os.path.join(tmp_dir, "test_features.db")
+            create_database.main(["--database", db_path])
+
+            conn = sqlite3.connect(db_path)
+            try:
+                scenario_columns = [
+                    row[1] for row in conn.execute("PRAGMA table_info(scenarios)")
+                ]
+                features = {
+                    row[0] for row in conn.execute("SELECT feature FROM mod_features")
+                }
+                feature_subscenarios = conn.execute(
+                    "SELECT feature, subscenario_id FROM mod_feature_subscenarios"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        self.assertEqual(
+            features,
+            {c[3:] for c in scenario_columns if c.startswith("of_")}
+            | {"core", "data_dependent", "optional"},
+        )
+        self.assertEqual(
+            [
+                (feature, sc)
+                for feature, sc in feature_subscenarios
+                if feature not in features or sc not in scenario_columns
+            ],
+            [],
+        )
+
     def test_yes_recreates_existing_database_without_prompt(self):
         """
         With --yes an existing database file is deleted and recreated without
