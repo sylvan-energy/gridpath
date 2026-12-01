@@ -396,10 +396,12 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
     # Insert new results
     agg_sql = """
         INSERT INTO results_transmission_costs_capacity_agg
-        (scenario_id, load_zone, period, subproblem_id, stage_id,
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        load_zone, period, subproblem_id, stage_id,
         spinup_or_lookahead, fraction_of_hours_in_subproblem, capacity_cost)
 
-        SELECT scenario_id, load_zone, period, subproblem_id, stage_id,
+        SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        load_zone, period, subproblem_id, stage_id,
         spinup_or_lookahead, fraction_of_hours_in_subproblem,
         (capacity_cost * fraction_of_hours_in_subproblem) AS capacity_cost
         FROM spinup_or_lookahead_ratios
@@ -419,11 +421,12 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
         -- load_zone, and spinup_or_lookahead combinations add the tx capacity 
         -- costs which will be derated by the fraction_of_hours_in_subproblem
         INNER JOIN
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
-        load_zone_to AS load_zone,
+        (SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone_to AS load_zone,
         SUM(capacity_cost) AS capacity_cost
         FROM results_transmission_period
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone
+        GROUP BY scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone
         ) AS cap_table
         USING (scenario_id, subproblem_id, stage_id, period, load_zone)
         ;"""

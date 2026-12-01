@@ -258,11 +258,13 @@ def process_model_results(db, c, scenario_id, subscenarios, quiet):
     agg_sql = """
         INSERT INTO 
         results_project_deliverability_groups_agg
-        (scenario_id, period, subproblem_id, stage_id,
-        spinup_or_lookahead, fraction_of_hours_in_subproblem, 
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        period, subproblem_id, stage_id,
+        spinup_or_lookahead, fraction_of_hours_in_subproblem,
         deliverable_capacity_cost)
 
-        SELECT scenario_id, period, subproblem_id, stage_id,
+        SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        period, subproblem_id, stage_id,
         spinup_or_lookahead, fraction_of_hours_in_subproblem,
         (deliverable_capacity_cost * fraction_of_hours_in_subproblem) 
         AS deliverable_capacity_cost
@@ -272,11 +274,13 @@ def process_model_results(db, c, scenario_id, subscenarios, quiet):
         -- and spinup_or_lookahead combinations add the deliverable capacity 
         -- costs which will be derated by the fraction_of_hours_in_subproblem
         INNER JOIN
-        (SELECT scenario_id, subproblem_id, stage_id, period, 
+        (SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period,
         SUM(deliverability_annual_cost_in_period) AS deliverable_capacity_cost
         FROM results_project_deliverability_groups
         WHERE scenario_id = ?
-        GROUP BY scenario_id, subproblem_id, stage_id, period
+        GROUP BY scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period
         ) AS cap_table
         USING (scenario_id, subproblem_id, stage_id, period)
         ;"""
