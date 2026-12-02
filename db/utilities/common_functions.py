@@ -722,7 +722,7 @@ def confirm_and_temp_update_affected_tables(
     """
     :param conn:
     :param sub_input_flag: boolean
-    :param sub_input_flag: sub_input_column
+    :param sub_input_column: str
     :param subscenario: str
     :param subscenario_id: int
     :param project: str
@@ -846,7 +846,7 @@ def confirm_and_temp_update_affected_tables(
             ]
             base_table_update_sql = """
                 UPDATE {} SET {} = NULL WHERE {} = ? and {} = ?
-            """.format(base_table, subscenario, base_subscenario, sub_input_flag)
+            """.format(base_table, subscenario, base_subscenario, sub_input_column)
 
             spin_on_database_lock(
                 conn=conn,
