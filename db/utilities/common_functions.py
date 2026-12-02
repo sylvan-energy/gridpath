@@ -718,16 +718,18 @@ def confirm_and_temp_update_affected_tables(
     project,
     base_table,
     base_subscenario,
+    skip_confirmation=False,
 ):
     """
     :param conn:
     :param sub_input_flag: boolean
-    :param sub_input_flag: sub_input_column
+    :param sub_input_column: str
     :param subscenario: str
     :param subscenario_id: int
     :param project: str
     :param base_table: str
     :param base_subscenario: str
+    :param skip_confirmation: boolean; proceed without asking the user
     :return: scenario_reupdate_tuples, base_subscenario_ids_str, \
         base_subscenario_ids_data
 
@@ -812,13 +814,21 @@ def confirm_and_temp_update_affected_tables(
     # If we found affected scenarios, check with the user that they aren't
     # worried about data mismatch and want to delete prior data
     # We'll exit if they say 'no'
-    if scenario_reupdate_tuples:
-        proceed = confirm(
-            prompt="""You have scenarios that use {} {}. Deleting prior inputs 
-            and reimporting may result in a mismatch between the inputs 
-            specified for these scenarios and their results. Are you 
-            sure you want to proceed?""".format(subscenario, subscenario_id)
-        )
+    if scenario_reupdate_tuples and not skip_confirmation:
+        try:
+            proceed = confirm(
+                prompt="""You have scenarios that use {} {}. Deleting prior inputs 
+                and reimporting may result in a mismatch between the inputs 
+                specified for these scenarios and their results. Are you 
+                sure you want to proceed?""".format(subscenario, subscenario_id)
+            )
+        except EOFError:
+            raise RuntimeError(
+                "Scenarios use {} {}, so deleting and reloading it needs "
+                "confirmation, but there is no input to read an answer from. "
+                "Pass '--yes' to proceed without asking. Nothing was "
+                "changed.".format(subscenario, subscenario_id)
+            )
     # If there aren't any affected scenarios, we'll just proceed
     else:
         proceed = True
@@ -846,7 +856,7 @@ def confirm_and_temp_update_affected_tables(
             ]
             base_table_update_sql = """
                 UPDATE {} SET {} = NULL WHERE {} = ? and {} = ?
-            """.format(base_table, subscenario, base_subscenario, sub_input_flag)
+            """.format(base_table, subscenario, base_subscenario, sub_input_column)
 
             spin_on_database_lock(
                 conn=conn,
@@ -854,9 +864,13 @@ def confirm_and_temp_update_affected_tables(
                 sql=base_table_update_sql,
                 data=base_subscenario_ids_project_tuples,
             )
-    # Otherwise, we'll exit
+    # Otherwise, we'll exit with an error code, as nothing was loaded
     else:
-        sys.exit()
+        sys.exit(
+            "Not deleting and reloading {} {}. Nothing was changed.".format(
+                subscenario, subscenario_id
+            )
+        )
 
     # We'll need to reverse the changes made above, so keep track of the
     # affected scenarios and the respective subscenario values we NULLified
