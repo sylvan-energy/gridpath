@@ -24,6 +24,16 @@ can be set to ../csvs_test_examples/scenarios.csv.
 To load a single scenario by name, use the *--scenario* flag. To delete a scenario from
 the database, specify the scenario name with the *--scenario* flag and use the
 *--delete* flag.
+
+Re-loading a scenario that is already in the database deletes its results and
+re-creates it under the same *scenario_id*. To load a scenario under a
+specific ID, add *--scenario_id* to *--scenario*:
+
+>>> gridpath_load_scenarios --database PATH/DO/DB --csv_path PATH/TO/SCENARIO/CSV --scenario NAME --scenario_id 7
+
+The ID must not belong to another scenario. New scenarios loaded afterwards
+continue from the database's highest ID ever assigned, so an ID below it is
+never reused automatically.
 """
 
 from argparse import ArgumentParser
@@ -71,6 +81,14 @@ def parse_arguments(args):
         "scenarios in the CSV.",
     )
     parser.add_argument(
+        "--scenario_id",
+        type=int,
+        help="Load the scenario given with --scenario under this scenario_id. "
+        "The ID must not belong to another scenario. Without it, a new "
+        "scenario gets the next available ID and a re-loaded scenario keeps "
+        "its ID.",
+    )
+    parser.add_argument(
         "--delete",
         default=False,
         action="store_true",
@@ -97,64 +115,50 @@ def parse_arguments(args):
     return parsed_arguments
 
 
-def create_scenario(io, c, column_values_dict):
+def create_scenario(io, c, column_values_dict, scenario_id=None):
     """
     Flexible way to insert a scenario that does not require specifying
     values for all columns. Columns can be skipped entirely or None can be
     specified as their value (in which case this function will insert a NULL
-    value for that column). The scenario_id column is auto increment, so
-    should not be inserted directly. If the scenario_id is specified,
-    it will be skipped (not inserted) and a warning will be raised.
+    value for that column). The scenario_id column is AUTOINCREMENT: pass
+    scenario_id to insert the scenario under that ID; otherwise the scenario
+    gets the next available ID. A 'scenario_id' key in column_values_dict is
+    skipped with a warning.
 
     :param io: the database connection object
     :param c: database cursor object
     :param column_values_dict: dictionary containing the scenarios table
         column names to populate as keys and the scenarios table column
         values as the dictionary values
+    :param scenario_id: int or None; the scenario_id to insert the scenario
+        under
     :return: None
     """
-    column_names_sql_string = str()
-    column_values_sql_string = str()
-    column_values_data = tuple()
+    if "scenario_id" in column_values_dict:
+        warnings.warn(
+            "The scenario_id is an AUTOINCREMENT column and should not be "
+            "inserted via the column values. \n"
+            "Your scenario will be assigned a scenario_id automatically.\n"
+            "Pass the scenario_id argument to insert the scenario under a "
+            "specific ID."
+        )
 
     # TODO: add a check that the column names are correct and values are
     #  integers
-    for column_name in column_values_dict.keys():
-        if column_name == "scenario_id":
-            warnings.warn(
-                "The scenario_id is an AUTOINCREMENT column and should not be "
-                "inserted directly. \n"
-                "Your scenario will be assigned a scenario_id automatically.\n"
-                "Remove the 'scenario_id' key from the dictionary to avoid "
-                "seeing this warning again."
-            )
-        else:
-            if list(column_values_dict.keys()).index(column_name) == 0:
-                column_names_sql_string += "{}, ".format(column_name)
-                column_values_sql_string += "?,"
-                column_values_data = (column_values_dict[column_name],)
-            elif (
-                list(column_values_dict.keys()).index(column_name)
-                == len(list(column_values_dict.keys())) - 1
-            ):
-                column_names_sql_string += "{}".format(column_name)
-                column_values_sql_string += "?"
-                column_values_data = column_values_data + (
-                    column_values_dict[column_name],
-                )
-            else:
-                column_names_sql_string += "{}, ".format(column_name)
-                column_values_sql_string += "?,"
-                column_values_data = column_values_data + (
-                    column_values_dict[column_name],
-                )
+    column_values = {
+        column_name: value
+        for column_name, value in column_values_dict.items()
+        if column_name != "scenario_id"
+    }
+    if scenario_id is not None:
+        column_values = {"scenario_id": scenario_id, **column_values}
 
     sql = """
         INSERT INTO scenarios ({}) VALUES ({});
-        """.format(column_names_sql_string, column_values_sql_string)
+        """.format(", ".join(column_values.keys()), ",".join("?" * len(column_values)))
 
     spin_on_database_lock(
-        conn=io, cursor=c, sql=sql, data=column_values_data, many=False
+        conn=io, cursor=c, sql=sql, data=tuple(column_values.values()), many=False
     )
 
 
@@ -404,11 +408,13 @@ def determine_scenarios_to_load(conn, scenarios_df, scenario_name=None):
     return scenarios_to_load
 
 
-def load_scenario_from_df(conn, scenarios_df, scenario_name):
+def load_scenario_from_df(conn, scenarios_df, scenario_name, scenario_id=None):
     """
     :param conn: the database connection
     :param scenarios_df: pandas dataframe; the scenarios CSV as dataframe
     :param scenario_name: str; the scenario name
+    :param scenario_id: int or None; the scenario_id to load the scenario
+        under (None for the next available ID)
 
     Load scenario info from CSV. If scenario is not specified, load all;
     otherwise, load only the specified scenario.
@@ -424,7 +430,9 @@ def load_scenario_from_df(conn, scenarios_df, scenario_name):
     scenario_info["scenario_name"] = scenario_name
 
     # Create the scenario (add to scenarios table)
-    create_scenario(io=conn, c=c, column_values_dict=scenario_info)
+    create_scenario(
+        io=conn, c=c, column_values_dict=scenario_info, scenario_id=scenario_id
+    )
 
     c.close()
 
@@ -441,6 +449,24 @@ def main(args=None):
     delete_flag = parsed_args.delete
     quiet = parsed_args.quiet
     skip_confirmation = parsed_args.yes
+    requested_scenario_id = parsed_args.scenario_id
+
+    if requested_scenario_id is not None:
+        if scenario is None:
+            raise ValueError(
+                "'--scenario_id' requires '--scenario': specify the name of "
+                "the scenario to load under scenario_id {}.".format(
+                    requested_scenario_id
+                )
+            )
+        if delete_flag:
+            raise ValueError("'--scenario_id' cannot be combined with '--delete'.")
+        if requested_scenario_id < 1:
+            raise ValueError(
+                "'--scenario_id' must be a positive integer; got {}.".format(
+                    requested_scenario_id
+                )
+            )
 
     # Check if database exists
     if not os.path.isfile(db_path):
@@ -451,6 +477,20 @@ def main(args=None):
 
     # Connect to database
     conn = connect_to_database(db_path=db_path)
+
+    if requested_scenario_id is not None:
+        id_owner = conn.execute(
+            "SELECT scenario_name FROM scenarios WHERE scenario_id = ?",
+            (requested_scenario_id,),
+        ).fetchone()
+        if id_owner is not None and id_owner[0] != scenario:
+            conn.close()
+            raise ValueError(
+                "scenario_id {} already belongs to scenario '{}'; cannot "
+                "load scenario '{}' under it.".format(
+                    requested_scenario_id, id_owner[0], scenario
+                )
+            )
 
     # Check if the user has requested that a scenario be deleted
     if delete_flag:
@@ -495,11 +535,14 @@ def main(args=None):
             # If the scenario name does not exist, load the data
             if sid is None:
                 load_scenario_from_df(
-                    conn=conn, scenarios_df=csv_to_df, scenario_name=scenario
+                    conn=conn,
+                    scenarios_df=csv_to_df,
+                    scenario_name=scenario,
+                    scenario_id=requested_scenario_id,
                 )
             # If the scenario name exists, ask the user if they want to delete
             # prior data associated with this scenario and re-load the scenario
-            # info
+            # info, under the same scenario_id unless another was requested
             else:
                 proceed = skip_confirmation or confirm(
                     prompt="""There is already a scenario named '{}' in the 
@@ -513,7 +556,14 @@ def main(args=None):
                 if proceed:
                     delete_scenario(conn=conn, scenario_id=sid)
                     load_scenario_from_df(
-                        conn=conn, scenarios_df=csv_to_df, scenario_name=scenario
+                        conn=conn,
+                        scenarios_df=csv_to_df,
+                        scenario_name=scenario,
+                        scenario_id=(
+                            sid
+                            if requested_scenario_id is None
+                            else requested_scenario_id
+                        ),
                     )
 
     update_db_last_modified(conn=conn, modification_type="scenarios")
