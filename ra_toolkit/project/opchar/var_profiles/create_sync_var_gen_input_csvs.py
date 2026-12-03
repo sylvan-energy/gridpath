@@ -49,6 +49,11 @@ a leap year) offset by ``study_year * 10000``, so they start at 1 by default
 or at ``YYYY0001`` when a study year is provided -- the same convention the
 Monte Carlo steps use. Each historical year becomes a weather iteration.
 
+A project's profile is the unit-weighted sum of its units' profiles, so every
+unit in ``raw_data_var_project_units`` must have data in
+``raw_data_var_profiles``; the step raises an error listing any unit without
+data before writing any CSVs.
+
 """
 
 from argparse import ArgumentParser
