@@ -138,6 +138,49 @@ class TestCreateSyncGenWeatherDerateInputCsvs(unittest.TestCase):
             )
         self.assertGreater(n_populated, 0)
 
+    def test_unit_without_derates_in_project_with_derates_raises(self):
+        """Projects none of whose units has derate data are allowed (no
+        weather derate), but a unit without data in a project whose other
+        units have data fails the step before any CSV is written."""
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        db_path = os.path.join(out_dir.name, "missing_unit_test.db")
+        create_database_main(
+            [
+                "--database",
+                db_path,
+                "--db_schema",
+                "../ra_toolkit/raw_data_db_schema.sql",
+                "--quiet",
+            ]
+        )
+        units = pd.read_csv(
+            "./csvs_test_examples/raw_data_ra_toolkit/project/availability/user_defined_unit_availability_params.csv"
+        )
+        extra_unit = units[units["project"] == "Gas"].iloc[[0]].copy()
+        extra_unit["unit"] = "GasNoDerates"
+        units = pd.concat([units, extra_unit], ignore_index=True)
+        test_units_csv = os.path.join(out_dir.name, "units.csv")
+        units.to_csv(test_units_csv, index=False)
+        derate_dir = os.path.join(out_dir.name, "derates")
+
+        with self.assertRaisesRegex(ValueError, r"GasNoDerates \(project Gas\)"):
+            create_sync_gen_weather_derate_input_csvs_main(
+                [
+                    "--database",
+                    db_path,
+                    "--availability_profile_input_csv",
+                    "./csvs_test_examples/raw_data_ra_toolkit/project/availability/user_defined_weather_derates.csv",
+                    "--units_input_csv",
+                    test_units_csv,
+                    "--output_directory",
+                    derate_dir,
+                    "--quiet",
+                    "--overwrite",
+                ]
+            )
+        self.assertEqual(os.listdir(derate_dir), [])
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""
