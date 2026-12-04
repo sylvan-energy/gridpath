@@ -250,6 +250,7 @@ policy/generic/requirements,policy,policy_requirement_scenario_id,system_policy_
 policy/generic/requirements,policy,policy_requirement_scenario_id,system_policy_requirements_base_markets,dir_aux,,0,,base_markets.csv,,,
 policy/generic/project_policy_zones,policy,project_policy_zone_scenario_id,project_policy_zones,simple,,0,,,,,
 policy/generic/project_policy_zones/exceedance_values,policy,exceedance_values_scenario_id,project_policy_exceedance_values,simple,,1,project,,,inputs_project_policy_zones,project_policy_zone_scenario_id
+policy/generic/project_policy_zones/eligible_fuels,policy,eligible_fuels_scenario_id,project_policy_eligible_fuels,simple,,1,project,,,inputs_project_policy_zones,project_policy_zone_scenario_id
 policy/generic/transmission_policy_zones,policy,transmission_policy_zone_scenario_id,transmission_policy_zones,simple,,0,,,,,
 policy/generic/transmission_policy_zones/transmission_emissions_profiles,policy,tmp_import_emissions_scenario_id,transmission_policy_timepoint_emissions,simple,,1,transmission_line,,,,
 policy/generic/market_policy_zones,policy,market_policy_zone_scenario_id,market_policy_zones,simple,,0,,,,,

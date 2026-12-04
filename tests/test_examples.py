@@ -2356,6 +2356,75 @@ class TestExamples(unittest.TestCase):
         scenario_name = "test_markets_w_generic_policy_intensity_std_gross_purchases"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_test_dual_fuel_rps_fuel_eligible(self):
+        """
+        Check validation and objective function value of
+        "test_dual_fuel_rps_fuel_eligible" example: a gen_simple unit that
+        can fire gas or biodiesel in any blend counts toward a binding RPS
+        only with its biodiesel output (the fuel_eligible compliance type);
+        the objective is the same as the twin's that models the unit as a
+        gas-only and a biodiesel-only project sharing its capacity through a
+        power output group, and the same as the fixed-blend examples'.
+        :return:
+        """
+        scenario_name = "test_dual_fuel_rps_fuel_eligible"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_dual_fuel_rps_fuel_eligible_as_two_projects_twin(self):
+        """
+        Check validation and objective function value of
+        "test_dual_fuel_rps_fuel_eligible_as_two_projects_twin" example: the
+        dual-fuel unit of "test_dual_fuel_rps_fuel_eligible" as a gas-only
+        and a biodiesel-only project (f_output) capped together at the unit's
+        capacity by a power output group; same objective.
+        :return:
+        """
+        scenario_name = "test_dual_fuel_rps_fuel_eligible_as_two_projects_twin"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_dual_fuel_rps_fuel_eligible_fixed_blend(self):
+        """
+        Check validation and objective function value of
+        "test_dual_fuel_rps_fuel_eligible_fixed_blend" example: a dual-fuel
+        unit with a fixed 70/30 gas/biodiesel blend (fuel_eligible) next to a
+        cheaper gas-only unit; the binding RPS forces the blended unit on.
+        Same objective as its f_output twin, and as the free-blend examples'
+        (a fixed-blend unit next to a gas-only one is the same LP).
+        :return:
+        """
+        scenario_name = "test_dual_fuel_rps_fuel_eligible_fixed_blend"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_dual_fuel_rps_fuel_eligible_fixed_blend_f_output_twin(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "test_dual_fuel_rps_fuel_eligible_fixed_blend_f_output_twin" example:
+        the fixed-blend unit contributing with f_output and a slope equal to
+        its biodiesel fraction (0.3); same objective as the fuel_eligible
+        example.
+        :return:
+        """
+        scenario_name = "test_dual_fuel_rps_fuel_eligible_fixed_blend_f_output_twin"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_dual_fuel_rps_fuel_eligible_commit_w_violation(self):
+        """
+        Check validation and objective function value of
+        "test_dual_fuel_rps_fuel_eligible_commit_w_violation" example: a
+        gen_commit_cap dual-fuel unit with a two-point heat rate curve (whose
+        fuel burn is only bounded from below) and an RPS above what the unit
+        can deliver, with violations allowed at a penalty. The unit runs on
+        biodiesel on its curve and the shortfall is penalized; crediting the
+        eligible fuel burn instead of subtracting the ineligible fuel's output
+        would let the model burn biodiesel above the curve to create credits
+        (cheaper than the penalty) and change the objective.
+        :return:
+        """
+        scenario_name = "test_dual_fuel_rps_fuel_eligible_commit_w_violation"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_tx_simple_net_prd_imports_generic_policy_emissions_cap(self):
         """
         Check validation and objective function value of "test_tx_simple_net_prd_imports_generic_policy_emissions_cap" example: the

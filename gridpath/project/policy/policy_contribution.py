@@ -36,6 +36,9 @@ from gridpath.auxiliary.validations import (
 )
 from gridpath.common_functions import create_results_df
 import gridpath.project.policy.compliance_types as compliance_type_init
+from gridpath.project.policy.compliance_types.fuel_eligible import (
+    validate_fuel_eligible_rows,
+)
 from gridpath.project.policy.compliance_types.stor_losses import (
     STOR_LOSSES_OPERATIONAL_TYPES,
 )
@@ -49,6 +52,7 @@ SUPPORTED_COMPLIANCE_TYPES = [
     "sod_flat_block",
     "sod_exceedance",
     "sod_stor",
+    "fuel_eligible",
 ]
 
 
@@ -501,8 +505,10 @@ def validate_inputs(
 ):
     """
     Get inputs from database and validate the inputs: the compliance type
-    must be supported, and the stor_losses compliance type can only be
-    assigned to projects of the operational types it supports.
+    must be supported, the stor_losses compliance type can only be
+    assigned to projects of the operational types it supports, and the
+    fuel_eligible rows need eligible and ineligible project fuels, a heat
+    rate curve and a policy zone with only floor requirements.
     :param subscenarios: SubScenarios object with all subscenario info
     :param subproblem:
     :param stage:
@@ -532,6 +538,13 @@ def validate_inputs(
             {subscenarios.PROJECT_OPERATIONAL_CHARS_SCENARIO_ID};""").fetchall())
     errors += validate_stor_losses_operational_types(
         df=df, operational_type_by_project=operational_type_by_project
+    )
+    errors += validate_fuel_eligible_rows(
+        conn=conn,
+        subscenarios=subscenarios,
+        subproblem=subproblem,
+        stage=stage,
+        df=df,
     )
 
     write_validation_to_database(

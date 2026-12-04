@@ -54,3 +54,8 @@ Battery_Stress_Hrz,Zone1
 Geothermal_Late,Zone1
 Gas_Strike_Price,Zone1
 Gas_Strike_Price_Tie,Zone1
+DualFuel,Zone1
+DualFuel_Fixed,Zone1
+DualFuel_Gas,Zone1
+DualFuel_Bio,Zone1
+DualFuel_Commit,Zone1

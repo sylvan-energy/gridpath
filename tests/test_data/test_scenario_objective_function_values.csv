@@ -270,3 +270,8 @@ test_markets_w_generic_policy_intensity_std_gross_purchases,"{('', '', '', 1): {
 test_w_hydro_max_power_below_one,"{('', '', '', 1): {1: -229508887.7170269}}","{('', '', '', 1): {1: -229508887.7170269}}",,,
 test_w_hydro_max_power_below_one_reserves_max_power_fraction_twin,"{('', '', '', 1): {1: -229508887.7170269}}","{('', '', '', 1): {1: -229508887.7170269}}",,,
 test_w_hydro_reserves_to_available_capacity,"{('', '', '', 1): {1: -214913822.5257869}}","{('', '', '', 1): {1: -214913822.5257869}}",,,
+test_dual_fuel_rps_fuel_eligible,"{('', '', '', 1): {1: -186898286.4}}","{('', '', '', 1): {1: -186898286.4}}",,,
+test_dual_fuel_rps_fuel_eligible_as_two_projects_twin,"{('', '', '', 1): {1: -186898286.4}}","{('', '', '', 1): {1: -186898286.4}}",,,
+test_dual_fuel_rps_fuel_eligible_fixed_blend,"{('', '', '', 1): {1: -186898286.4}}","{('', '', '', 1): {1: -186898286.4}}",,,
+test_dual_fuel_rps_fuel_eligible_fixed_blend_f_output_twin,"{('', '', '', 1): {1: -186898286.4}}","{('', '', '', 1): {1: -186898286.4}}",,,
+test_dual_fuel_rps_fuel_eligible_commit_w_violation,"{('', '', '', 1): {1: -243918390.4}}","{('', '', '', 1): {1: -243918390.4}}",,,

@@ -513,6 +513,11 @@ gridpath.system.policy.generic_policy.aggregate_import_emissions
 
 .. automodule:: gridpath.system.policy.generic_policy.aggregate_import_emissions
 
+gridpath.project.policy.compliance_types.fuel_eligible
+------------------------------------------------------
+
+.. automodule:: gridpath.project.policy.compliance_types.fuel_eligible
+
 
 Markets
 =======

@@ -905,7 +905,13 @@ more policy zones over balancing-type horizons (or over period-month-hour
 slices of day). Each project or transmission line mapped to a policy zone
 contributes to the policy through a *compliance type*, e.g. a linear function
 of its output and capacity (``f_output``), its carbon emissions
-(``emissions``), a flat horizon amount, or its transmission losses. The
+(``emissions``), a flat horizon amount, or its transmission losses. A
+multi-fuel project (e.g. a unit that can fire gas or biodiesel) can count
+only the output it produces with the fuels eligible for the policy
+(``fuel_eligible``): its output less its ineligible fuels' burn converted
+at the lowest average heat rate on its heat rate curve, which is exact for
+a constant heat rate and conservative otherwise; this is available for
+policy zones whose requirements are all floors. The
 requirement is the sum of a scalar, a coefficient times the load in the policy
 zone's mapped load zones, and a coefficient times the requirement's *base*: the
 output over the horizon or the capacity in the horizon's period of the

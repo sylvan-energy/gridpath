@@ -1,0 +1,7 @@
+project	fuel	min_fraction_in_fuel_blend	max_fraction_in_fuel_blend
+Coal	Coal	.	.
+DualFuel_Commit	Biodiesel	.	.
+DualFuel_Commit	Gas	.	.
+Gas_CCGT	Gas	.	.
+Gas_CT	Gas	.	.
+Nuclear	Uranium	.	.

@@ -137,6 +137,7 @@ class TestRECs(unittest.TestCase):
                 ("Gas_CCGT", "SLICE_OF_DAY", "SODZone1"),
                 ("Battery", "SLICE_OF_DAY", "SODZone1"),
                 ("Nuclear_Flexible", "SLICE_OF_DAY", "SODZone1"),
+                ("Gas_CCGT", "RPS", "RPSZone1"),
             ]
         )
         actual_prj_policy_zones = sorted(
@@ -161,6 +162,7 @@ class TestRECs(unittest.TestCase):
                     ("Gas_CCGT", "SLICE_OF_DAY", "SODZone1"): "sod_flat_block",
                     ("Battery", "SLICE_OF_DAY", "SODZone1"): "sod_stor",
                     ("Nuclear_Flexible", "SLICE_OF_DAY", "SODZone1"): "sod_flat_block",
+                    ("Gas_CCGT", "RPS", "RPSZone1"): "fuel_eligible",
                 }.items()
             )
         )
