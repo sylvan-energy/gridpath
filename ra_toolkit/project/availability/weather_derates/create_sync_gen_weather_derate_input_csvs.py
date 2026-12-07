@@ -51,6 +51,12 @@ a leap year) offset by ``study_year * 10000``, so they start at 1 by default
 or at ``YYYY0001`` when a study year is provided -- the same convention the
 Monte Carlo steps use. Each historical year becomes a weather iteration.
 
+A project's derate is the unit-weighted sum of its units' derates. Projects
+none of whose units has data in ``raw_data_availability_profiles`` have no
+weather derate, but a unit without data in a project whose other units have
+data is an error (the weighted sum would understate the derate); the step
+raises it before writing any CSVs.
+
 """
 
 from argparse import ArgumentParser
@@ -203,6 +209,9 @@ def main(args=None):
         n_parallel_projects=parsed_args.n_parallel_projects,
         print_default_values=parsed_args.print_ones,
         default_value=1,
+        # Units with no weather derate data at all (e.g., batteries) have no
+        # weather derate
+        allow_projects_without_data=True,
     )
 
 

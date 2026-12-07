@@ -130,6 +130,52 @@ class TestCreateSyncVarGenInputCsvs(unittest.TestCase):
                 f,
             )
 
+    def test_unit_without_profile_raises(self):
+        """A unit with no profile data fails the step before any CSV is
+        written, both as the only unit of its project and next to units
+        that have data (the weighted sum would silently understate the
+        project's profile)."""
+        units_csv = "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/user_defined_var_project_units.csv"
+        for extra_unit_row in [
+            "NoProfile,NoProfileProject,1,solar",
+            "NoProfile,Wind,0.5,wind",
+        ]:
+            with self.subTest(extra_unit_row=extra_unit_row):
+                out_dir = tempfile.TemporaryDirectory()
+                self.addCleanup(out_dir.cleanup)
+                db_path = os.path.join(out_dir.name, "missing_unit_test.db")
+                create_database_main(
+                    [
+                        "--database",
+                        db_path,
+                        "--db_schema",
+                        "../ra_toolkit/raw_data_db_schema.sql",
+                        "--quiet",
+                    ]
+                )
+                units = pd.read_csv(units_csv)
+                units.loc[len(units)] = extra_unit_row.split(",")
+                test_units_csv = os.path.join(out_dir.name, "units.csv")
+                units.to_csv(test_units_csv, index=False)
+                profile_dir = os.path.join(out_dir.name, "profiles")
+
+                with self.assertRaisesRegex(ValueError, r"NoProfile \(project"):
+                    create_sync_var_gen_input_csvs_main(
+                        [
+                            "--database",
+                            db_path,
+                            "--variable_generator_profile_input_csv",
+                            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/var_profiles/pudl_ra_toolkit_var_profiles.csv",
+                            "--units_input_csv",
+                            test_units_csv,
+                            "--output_directory",
+                            profile_dir,
+                            "--quiet",
+                            "--overwrite",
+                        ]
+                    )
+                self.assertEqual(os.listdir(profile_dir), [])
+
     @classmethod
     def tearDownClass(cls):
         """Clean up test database"""
