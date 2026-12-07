@@ -19,6 +19,10 @@ given by name or by ID, and of how a stop request (SIGTERM/SIGINT) sets the
 run status -- including when the signal handler's SystemExit is discarded
 because the signal arrived inside an object finalizer. The E2E steps are
 replaced with stand-ins, so no scenario is actually run.
+
+Signals are sent with signal.raise_signal, which runs the handler on every
+platform: on Windows, os.kill(os.getpid(), SIGTERM or SIGINT) does not send
+a signal but terminates the process.
 """
 
 import contextlib
@@ -53,7 +57,7 @@ STEP_FUNCTIONS = {
 class SignalsSelfWhenFinalized:
     """
     Sends a signal to this process from its finalizer. The handler runs
-    there, inside os.kill, so the SystemExit it raises is discarded by
+    there, inside signal.raise_signal, so the SystemExit it raises is discarded by
     Python ("Exception ignored in ...") and the run carries on -- the way a
     stop can be lost when it arrives during garbage collection or in a
     callback called from C code.
@@ -63,7 +67,7 @@ class SignalsSelfWhenFinalized:
         self.signal_number = signal_number
 
     def __del__(self):
-        os.kill(os.getpid(), self.signal_number)
+        signal.raise_signal(self.signal_number)
 
 
 def send_signal_inside_finalizer(signal_number):
@@ -187,8 +191,8 @@ class TestRunBookkeeping(unittest.TestCase):
 
     # Stop requests
     def test_stop_during_a_step(self):
-        self.step_mocks["get_inputs"].side_effect = lambda **kwargs: os.kill(
-            os.getpid(), signal.SIGTERM
+        self.step_mocks["get_inputs"].side_effect = (
+            lambda **kwargs: signal.raise_signal(signal.SIGTERM)
         )
         with self.assertRaises(SystemExit):
             self.run_e2e(["--scenario_id", str(SCENARIO_ID)])
@@ -233,13 +237,13 @@ class TestRunBookkeeping(unittest.TestCase):
         self.run_e2e(["--scenario", SCENARIO_NAME])
         with contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
         self.assert_run_recorded(run_status_id=2)
 
     def test_stop_after_the_run_ended_inside_main_leaves_it_complete(self):
         # The run is marked complete before the log is closed
         def stop_while_closing_the_log(e2e_logging):
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
         with mock.patch.object(
             run_end_to_end, "stop_e2e_logging", side_effect=stop_while_closing_the_log
@@ -249,8 +253,8 @@ class TestRunBookkeeping(unittest.TestCase):
         self.assert_run_recorded(run_status_id=2)
 
     def test_stop_request_does_not_carry_over_to_the_next_run(self):
-        self.step_mocks["get_inputs"].side_effect = lambda **kwargs: os.kill(
-            os.getpid(), signal.SIGTERM
+        self.step_mocks["get_inputs"].side_effect = (
+            lambda **kwargs: signal.raise_signal(signal.SIGTERM)
         )
         with self.assertRaises(SystemExit):
             self.run_e2e(["--scenario", SCENARIO_NAME])
