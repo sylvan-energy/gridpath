@@ -61,6 +61,13 @@ from gridpath.run_end_to_end_per_draw import run_end_to_end_per_draw
 from gridpath.scenario_directory_cleanup import cleanup_scenario_directory_for_run
 from gridpath.auxiliary.db_interface import get_scenario_id_and_name
 
+# The run main() is executing (the arguments of update_db_for_run_end other
+# than the run status), set once its scenario is known and cleared when it
+# has ended, and whether this process has been asked to stop (see
+# request_stop)
+_current_run = None
+_stop_requested = False
+
 
 def parse_arguments(args):
     """
@@ -573,29 +580,72 @@ def stop_e2e_logging(e2e_logging):
 #   to the parser used when the script fails
 def main(args=None):
     """
+    :param args: the gridpath_run_e2e arguments (sys.argv[1:] if None)
+    :return: the objective function values under --testing, else None
 
-    :param args:
-    :return:
+    Run the scenario end to end, with SIGTERM and SIGINT handled as stop
+    requests (see request_stop): a run that is stopped is marked stopped
+    (run status 4) as the SystemExit passes through here.
     """
+    global _current_run, _stop_requested
+    _current_run = None
+    _stop_requested = False
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+
+    try:
+        return run_end_to_end(args=args)
+    except SystemExit:
+        if _stop_requested and _current_run is not None:
+            scenario = _current_run["scenario"]
+            start_time = _current_run["start_time"]
+            end_time = end_current_run(run_status_id=4)
+            print(
+                "Stopped scenario {}. End time: {}. Total run time: {}.".format(
+                    scenario, end_time, end_time - start_time
+                )
+            )
+        raise
+
+
+def run_end_to_end(args):
+    """
+    :param args: the gridpath_run_e2e arguments (sys.argv[1:] if None)
+    :return: the objective function values under --testing, else None
+
+    The end-to-end run itself; see main().
+    """
+    global _current_run
 
     # Get process ID and start_time
     process_id = os.getpid()
     start_time = datetime.datetime.now()
-
-    # Signal-handling directives
-    signal.signal(signal.SIGTERM, sigterm_handler)
-    signal.signal(signal.SIGINT, sigint_handler)
 
     if args is None:
         args = sys.argv[1:]
 
     parsed_args = parse_arguments(args)
 
+    # Create connection
+    db_path = parsed_args.database
+    conn = connect_to_database(db_path=db_path)
+
+    # The scenario may be given by name or by ID: use the resolved name
+    # (never parsed_args.scenario, which is None under --scenario_id) from
+    # here on
+    scenario_id, scenario = get_scenario_id_and_name(
+        scenario_id_arg=parsed_args.scenario_id,
+        scenario_name_arg=parsed_args.scenario,
+        c=conn.cursor(),
+        script="run_end_to_end",
+    )
+    conn.close()
+
     # Log the run if requested
-    # If directed to do so, log e2e run
     scenario_directory = determine_scenario_directory(
         scenario_location=parsed_args.scenario_location,
-        scenario_name=parsed_args.scenario,
+        scenario_name=scenario,
     )
 
     # The timing summary is written to its own file in the logs directory
@@ -613,23 +663,22 @@ def main(args=None):
         )
         timing_summary_file_path = e2e_logging.timing_summary_file_path
 
-    # Create connection
-    db_path = parsed_args.database
-    conn = connect_to_database(db_path=db_path)
-
-    scenario_id, scenario = get_scenario_id_and_name(
-        scenario_id_arg=parsed_args.scenario_id,
-        scenario_name_arg=parsed_args.scenario,
-        c=conn.cursor(),
-        script="run_end_to_end",
-    )
-    conn.close()
-
     if not parsed_args.quiet:
         print("Running scenario {} end to end".format(scenario))
 
     # Check if running from queue
     queue_order_id = check_if_in_queue(db_path, scenario)
+
+    # From here on the run is ended (with end_current_run) whatever happens,
+    # including a stop request
+    _current_run = dict(
+        db_path=db_path,
+        scenario=scenario,
+        queue_order_id=queue_order_id,
+        process_id=process_id,
+        start_time=start_time,
+        timing_summary_file_path=timing_summary_file_path,
+    )
 
     # Update run status to 'running'
     update_run_status(db_path, scenario, 1)
@@ -638,9 +687,7 @@ def main(args=None):
     if not parsed_args.quiet:
         print("Process ID is {}".format(process_id))
         print("End-to-end run started on {}".format(start_time))
-    record_process_id_and_start_time(
-        db_path, parsed_args.scenario, process_id, start_time
-    )
+    record_process_id_and_start_time(db_path, scenario, process_id, start_time)
 
     # Clear any step timings from previous runs of this scenario
     clear_step_timings_in_db(db_path=db_path, scenario_id=scenario_id)
@@ -674,6 +721,7 @@ def main(args=None):
     # runs separately below. --single_draw narrows the same machinery to
     # one requested draw (the parser requires it to be paired with
     # --per_draw_lifecycle)
+    exit_if_stop_requested()
     per_draw_mode = parsed_args.per_draw_lifecycle
     if per_draw_mode:
         skip_get_inputs = True
@@ -687,15 +735,7 @@ def main(args=None):
             )
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered in the per-draw run of "
                 "scenario {}. End time: {}. Total run time: {}.".format(
@@ -713,6 +753,7 @@ def main(args=None):
             quiet=parsed_args.quiet,
         )
 
+    exit_if_stop_requested()
     # Go through the steps if user has not requested to skip them
     if not skip_get_inputs and not parsed_args.skip_get_inputs:
         step_start_time = datetime.datetime.now()
@@ -720,15 +761,7 @@ def main(args=None):
             get_scenario_inputs.main(args=args)
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered when getting inputs from the database for "
                 "scenario {}. End time: {}. Total run time: {}.".format(
@@ -746,6 +779,7 @@ def main(args=None):
             quiet=parsed_args.quiet,
         )
 
+    exit_if_stop_requested()
     if not skip_run_scenario and not parsed_args.skip_run_scenario:
         step_start_time = datetime.datetime.now()
         try:
@@ -756,15 +790,7 @@ def main(args=None):
             )
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered when running scenario {}. End time: {}. "
                 "Total run time: {}.".format(scenario, end_time, end_time - start_time)
@@ -782,21 +808,14 @@ def main(args=None):
     else:
         expected_objective_values = None
 
+    exit_if_stop_requested()
     if not skip_import_results and not parsed_args.skip_import_results:
         step_start_time = datetime.datetime.now()
         try:
             import_statuses = import_scenario_results.main(args=args)
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered when importing results for "
                 "scenario {}. End time: {}. Total run time: {}.".format(
@@ -814,21 +833,14 @@ def main(args=None):
             quiet=parsed_args.quiet,
         )
 
+    exit_if_stop_requested()
     if not skip_process_results and not parsed_args.skip_process_results:
         step_start_time = datetime.datetime.now()
         try:
             process_results.main(args=args)
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered when processing results for "
                 "scenario {}. End time: {}. Total run time: {}.".format(
@@ -846,6 +858,7 @@ def main(args=None):
             quiet=parsed_args.quiet,
         )
 
+    exit_if_stop_requested()
     # In per-draw mode, cleanup/archiving already happened per draw
     if not per_draw_mode and (
         parsed_args.cleanup_after_import or parsed_args.archive_after_import is not None
@@ -866,15 +879,7 @@ def main(args=None):
             )
         except Exception as e:
             logging.exception(e)
-            end_time = update_db_for_run_end(
-                db_path=db_path,
-                scenario=scenario,
-                queue_order_id=queue_order_id,
-                process_id=process_id,
-                run_status_id=3,
-                start_time=start_time,
-                timing_summary_file_path=timing_summary_file_path,
-            )
+            end_time = end_current_run(run_status_id=3)
             print(
                 "Error encountered when cleaning up the scenario directory "
                 "for scenario {}. End time: {}. Total run time: {}.".format(
@@ -892,16 +897,9 @@ def main(args=None):
             quiet=parsed_args.quiet,
         )
 
+    exit_if_stop_requested()
     # If we make it here, mark run as complete and update run end time
-    end_time = update_db_for_run_end(
-        db_path=db_path,
-        scenario=scenario,
-        queue_order_id=queue_order_id,
-        process_id=process_id,
-        run_status_id=2,
-        start_time=start_time,
-        timing_summary_file_path=timing_summary_file_path,
-    )
+    end_time = end_current_run(run_status_id=2)
     # TODO: should the process ID be set back to NULL?
     if not parsed_args.quiet:
         print(
@@ -962,56 +960,65 @@ def update_db_for_run_end(
     return end_time
 
 
-# TODO: need to make sure that the database can be closed properly, pending
-#  transactions rolled back, etc.
-def exit_gracefully():
+def request_stop(signal_number, frame):
     """
-    Clean up before exit
-    """
-    print("Exiting gracefully")
-    args = sys.argv[1:]
-    parsed_args = parse_arguments(args)
+    :param signal_number:
+    :param frame:
 
-    db_path = parsed_args.database
-    conn = connect_to_database(db_path)
-    scenario_id, scenario = get_scenario_id_and_name(
-        scenario_id_arg=parsed_args.scenario_id,
-        scenario_name_arg=parsed_args.scenario,
-        c=conn.cursor(),
-        script="run_end_to_end",
+    The SIGTERM and SIGINT handler: record the stop request and raise
+    SystemExit to stop the run at once; main() marks the run stopped as the
+    exception passes through it.
+
+    Python discards that SystemExit if the signal arrives while the main
+    thread is somewhere exceptions are ignored (an object finalizer, a
+    callback called from C code), and the run then carries on. The recorded
+    request covers that case: the run is stopped before its next step
+    (exit_if_stop_requested), and end_current_run never gives a run with a
+    stop request any status other than 4, so the final update cannot mark
+    it complete.
+
+    The database is deliberately not written here: the interrupted code may
+    hold a write transaction on the same database, which a write from the
+    handler would wait on until spin_on_database_lock gave up.
+    """
+    global _stop_requested
+    _stop_requested = True
+    print(
+        "{} received by run_end_to_end.py. Terminating process.".format(
+            signal.Signals(signal_number).name
+        )
     )
-
-    # Check if running from queue
-    queue_order_id = check_if_in_queue(db_path, scenario)
-    remove_from_queue_if_in_queue(db_path, scenario, queue_order_id)
-    update_run_status(db_path, scenario, 4)
-
-    conn.commit()
-    conn.close()
-
-
-def sigterm_handler(signal, frame):
-    """
-    Exit when SIGTERM received
-    :param signal:
-    :param frame:
-    :return:
-    """
-    print("SIGTERM received by run_end_to_end.py. Terminating process.")
-    exit_gracefully()
     sys.exit()
 
 
-def sigint_handler(signal, frame):
+def exit_if_stop_requested():
     """
-    Exit when SIGINT received
-    :param signal:
-    :param frame:
-    :return:
+    Stop the run if a stop was requested but its SystemExit was discarded
+    (see request_stop).
     """
-    print("SIGINT received by run_end_to_end.py. Terminating process.")
-    exit_gracefully()
-    sys.exit()
+    if _stop_requested:
+        sys.exit()
+
+
+def end_current_run(run_status_id):
+    """
+    :param run_status_id: the run status to record (2 complete, 3 error,
+        4 stopped); 4 whenever a stop has been requested
+    :return: the end time, or None if no run is in progress
+
+    End the run main() is executing (see update_db_for_run_end). A run is
+    ended at most once: a stop request that comes after it has ended
+    leaves its status as it is.
+    """
+    global _current_run
+    run = _current_run
+    if run is None:
+        return None
+    if _stop_requested:
+        run_status_id = 4
+    end_time = update_db_for_run_end(run_status_id=run_status_id, **run)
+    _current_run = None
+    return end_time
 
 
 if __name__ == "__main__":
