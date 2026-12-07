@@ -241,8 +241,12 @@ class TestRunBookkeeping(unittest.TestCase):
         self.assert_run_recorded(run_status_id=2)
 
     def test_stop_after_the_run_ended_inside_main_leaves_it_complete(self):
-        # The run is marked complete before the log is closed
+        # The run is marked complete before the log is closed; close it for
+        # real (an open log file cannot be deleted on Windows), then stop
+        stop_e2e_logging = run_end_to_end.stop_e2e_logging
+
         def stop_while_closing_the_log(e2e_logging):
+            stop_e2e_logging(e2e_logging)
             signal.raise_signal(signal.SIGTERM)
 
         with mock.patch.object(
