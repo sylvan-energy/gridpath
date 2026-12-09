@@ -20,6 +20,7 @@ import unittest
 import pandas as pd
 
 from db.create_database import main as create_database_main
+from tests.test_ra_toolkit.raw_data_fixtures import WEATHER_BINS_CSV, load_raw_tables
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
 )
@@ -55,13 +56,11 @@ def build_raw_db_with_draws(db_path, load_in_db=True):
             "--quiet",
         ]
     )
+    load_raw_tables(db_path, {"user_defined_weather_bins": WEATHER_BINS_CSV})
     create_monte_carlo_weather_draws_main(
         [
             "--database",
             db_path,
-            "--input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-            "/user_defined_monte_carlo_weather_bins.csv",
             "--weather_draws_seed",
             "0",
             "--n_iterations",
@@ -72,14 +71,14 @@ def build_raw_db_with_draws(db_path, load_in_db=True):
         ]
     )
     if load_in_db:
-        data_args = [
-            "--raw_data_input_csv",
-            LOAD_CSV,
-            "--units_input_csv",
-            UNITS_CSV,
-        ]
+        load_raw_tables(
+            db_path,
+            {
+                "raw_data_system_load": LOAD_CSV,
+                "user_defined_load_zone_units": UNITS_CSV,
+            },
+        )
     else:
-        data_args = []
         conn = sqlite3.connect(db_path)
         conn.executemany(
             "INSERT INTO user_defined_data_availability VALUES ('load', ?);",
@@ -88,9 +87,9 @@ def build_raw_db_with_draws(db_path, load_in_db=True):
         conn.commit()
         conn.close()
     create_monte_carlo_weather_draw_profiles_main(
-        ["--database", db_path]
-        + data_args
-        + [
+        [
+            "--database",
+            db_path,
             "--timeseries_name",
             "load",
             "--consider_day_types",
@@ -319,13 +318,11 @@ class TestCreateMonteCarloLoadInputCsvs(unittest.TestCase):
                 "--quiet",
             ]
         )
+        load_raw_tables(db_path, {"user_defined_weather_bins": WEATHER_BINS_CSV})
         create_monte_carlo_weather_draws_main(
             [
                 "--database",
                 db_path,
-                "--input_csv",
-                "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-                "/user_defined_monte_carlo_weather_bins.csv",
                 "--n_iterations",
                 "1",
                 "--study_year",

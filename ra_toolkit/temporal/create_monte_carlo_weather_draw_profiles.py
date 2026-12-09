@@ -24,9 +24,7 @@ This module maps the abstract weather draws produced by the
 timeseries (e.g., system load, a VER profile, or a thermal availability
 profile). Each synthetic study year produced upstream is only a sequence of
 weather *bins* (one bin per day), not actual data; this module turns each
-abstract day into a concrete historical calendar day for the timeseries, and
-optionally loads the raw timeseries data and its unit mapping into the database
-first.
+abstract day into a concrete historical calendar day for the timeseries.
 
 ===========
 Methodology
@@ -131,12 +129,29 @@ Input prerequisites
 
 This module assumes that the **create_monte_carlo_weather_draws** step has
 been run and the following raw input database tables have been populated:
-    * user_defined_monte_carlo_timeseries
+    * user_defined_weather_bins
+    * user_defined_monte_carlo_timeseries (unless ``timeseries_input_csv`` is
+      given or a single timeseries is requested with ``timeseries_name``)
+    * the timeseries' profiles and units tables (unless ``raw_data_input_csv``
+      and ``units_input_csv`` are given, or
+      ``user_defined_data_availability`` lists the timeseries' years)
+
+``timeseries_input_csv``, ``raw_data_input_csv`` and ``units_input_csv`` (same
+columns as those tables; the latter two need ``timeseries_type`` to say which
+tables they stand for) take the place of the tables' contents for this run
+only; nothing is written to those tables. The drawn source days are stored in
+``aux_weather_iterations`` as before.
 
 =========
 Settings
 =========
     * database
+    * timeseries_input_csv
+    * raw_data_input_csv
+    * units_input_csv
+    * timeseries_name
+    * timeseries_type
+    * consider_day_types
     * weather_bins_id
     * weather_draws_id
     * study_year
@@ -151,8 +166,8 @@ from gridpath.common_functions import get_version_parser
 
 import numpy as np
 
-from db.common_functions import read_and_import_csv
 from db.common_functions import spin_on_database_lock_generic, connect_to_database
+from ra_toolkit.common_methods import attach_run_inputs, run_input_tables
 
 TIMESERIES_TYPE = {
     "load": {
@@ -186,25 +201,31 @@ def parse_arguments(args):
         "-rd_csv",
         "--raw_data_input_csv",
         default=None,
-        help="""Path to the CSV file to load into the 
-        raw data table for the timeseries. If not specified, data will be 
-        assumed to 
-        have been already loaded into the database.""",
+        help="Path to a CSV file with the timeseries' raw data (same "
+        "columns as the timeseries type's profiles table). It takes the place "
+        "of the table's contents for this run only; nothing is written to "
+        "the database. Requires --timeseries_type. If not specified, the "
+        "data are read from the database.",
     )
     parser.add_argument(
         "-u_csv",
         "--units_input_csv",
         default=None,
-        help="""Path to the unit CSV file to load into the 
-        units table for the timeseries. If not specified, data will be 
-        assumed to have been already loaded into the database.""",
+        help="Path to a CSV file with the timeseries' units (same columns "
+        "as the timeseries type's units table). It takes the place of the "
+        "table's contents for this run only; nothing is written to the "
+        "database. Requires --timeseries_type. If not specified, the units "
+        "are read from the database.",
     )
     parser.add_argument(
         "-ts_csv",
         "--timeseries_input_csv",
         default=None,
-        help="""Path to the timeseries CSV file to load. If not specified, 
-        data will be assumed to have been already loaded into the database.""",
+        help="Path to a CSV file with the timeseries to draw for (same "
+        "columns as user_defined_monte_carlo_timeseries). It takes the place "
+        "of the table's contents for this run only; nothing is written to "
+        "the table. If not specified, the timeseries are read from the "
+        "database.",
     )
     parser.add_argument(
         "-t",
@@ -749,37 +770,42 @@ def main(args=None):
     if not parsed_args.quiet:
         print("Creating Monte Carlo weather draw profiles...")
 
+    # Run-specific input CSVs take the place of the raw tables' contents
+    csv_by_table = {
+        "user_defined_monte_carlo_timeseries": parsed_args.timeseries_input_csv
+    }
+    if (
+        parsed_args.raw_data_input_csv is not None
+        or parsed_args.units_input_csv is not None
+    ):
+        if parsed_args.timeseries_type is None:
+            raise ValueError(
+                "Timeseries type must be specified to know which tables the "
+                "raw data and units input CSVs stand for."
+            )
+        timeseries_tables = TIMESERIES_TYPE[parsed_args.timeseries_type]
+        csv_by_table[timeseries_tables["profiles_table"]] = (
+            parsed_args.raw_data_input_csv
+        )
+        csv_by_table[timeseries_tables["units_table"]] = parsed_args.units_input_csv
+
+    with run_input_tables(
+        db_path=parsed_args.database, csv_by_table=csv_by_table
+    ) as run_inputs:
+        make_timeseries_draw_profiles_from_args(
+            parsed_args=parsed_args, run_inputs=run_inputs
+        )
+
+
+def make_timeseries_draw_profiles_from_args(parsed_args, run_inputs):
+    """
+    :param parsed_args: the step's parsed arguments
+    :param run_inputs: the run's input CSVs (see run_input_tables), or None
+    """
     conn = connect_to_database(db_path=parsed_args.database)
 
     try:
-        # ##### Load raw data if requested #####
-        # ### Load data from CSVs
-        if parsed_args.timeseries_input_csv is not None:
-            read_and_import_csv(
-                conn=conn,
-                f_path=parsed_args.timeseries_input_csv,
-                table="user_defined_monte_carlo_timeseries",
-            )
-
-        if (
-            parsed_args.raw_data_input_csv is not None
-            or parsed_args.units_input_csv is not None
-        ):
-            if parsed_args.timeseries_type is None:
-                raise ValueError(
-                    "Timeseries type must be specified to load "
-                    "data into the correct table."
-                )
-            read_and_import_csv(
-                conn=conn,
-                f_path=parsed_args.raw_data_input_csv,
-                table=TIMESERIES_TYPE[parsed_args.timeseries_type]["profiles_table"],
-            )
-            read_and_import_csv(
-                conn=conn,
-                f_path=parsed_args.units_input_csv,
-                table=TIMESERIES_TYPE[parsed_args.timeseries_type]["units_table"],
-            )
+        attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
         # #### Check if specific timeseries is requested #### #
         if parsed_args.timeseries_name is not None:

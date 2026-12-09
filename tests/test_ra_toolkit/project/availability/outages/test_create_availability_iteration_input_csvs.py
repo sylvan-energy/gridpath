@@ -22,6 +22,7 @@ import unittest
 
 from db.create_database import main as create_database_main
 from ra_toolkit.load_raw_data import main as load_raw_data_main
+from tests.test_ra_toolkit.raw_data_fixtures import count_rows
 from ra_toolkit.project.availability.outages.create_availability_iteration_input_csvs import (
     main as create_availability_iteration_input_csvs_main,
 )
@@ -241,6 +242,62 @@ class TestCreateAvailabilityIterationInputCsvs(unittest.TestCase):
             [(0, a) for a in range(1, N_ITERATIONS + 1)],
         )
         self.assertEqual(flags["Batteries"], (0,))
+
+    def test_input_csvs_apply_to_the_run_only(self):
+        """The outage params and forced outage rate profile CSVs take the
+        place of the tables' contents in the main process and in every
+        worker: with the stored rows deleted, the outages match the ones
+        simulated from the stored rows, and nothing is stored."""
+        tables = [
+            "raw_data_unit_availability_params",
+            "raw_data_unit_forced_outage_rate_profiles",
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            stored_dir = os.path.join(tmp_dir, "stored")
+            create_availability_iteration_input_csvs_main(
+                outage_step_args(self.db_path, stored_dir, 1, "test")
+                + ["--weather_mode", "monte_carlo"]
+            )
+
+            db_path = os.path.join(tmp_dir, "no_outage_inputs.db")
+            build_raw_db(db_path)
+            conn = sqlite3.connect(db_path)
+            csvs = {}
+            for table in tables:
+                csvs[table] = os.path.join(tmp_dir, f"{table}.csv")
+                pd.read_sql(f"SELECT * FROM {table};", conn).to_csv(
+                    csvs[table], index=False
+                )
+                conn.execute(f"DELETE FROM {table};")
+            conn.commit()
+            conn.close()
+
+            csv_dir = os.path.join(tmp_dir, "from_csvs")
+            create_availability_iteration_input_csvs_main(
+                outage_step_args(db_path, csv_dir, 1, "test")
+                + [
+                    "--weather_mode",
+                    "monte_carlo",
+                    "--outage_params_input_csv",
+                    csvs[tables[0]],
+                    "--forced_outage_rate_profile_input_csv",
+                    csvs[tables[1]],
+                    "--n_parallel_projects",
+                    "2",
+                ]
+            )
+
+            stored_outages, stored_flags = read_outputs(stored_dir, 1, "test")
+            csv_outages, csv_flags = read_outputs(csv_dir, 1, "test")
+            for table in tables:
+                self.assertEqual(count_rows(db_path, table), 0, table)
+
+        self.assertEqual(csv_flags, stored_flags)
+        for project in PROJECTS:
+            self.assertFalse(stored_outages[project].empty, project)
+            pd.testing.assert_frame_equal(
+                csv_outages[project], stored_outages[project], obj=project
+            )
 
     def test_weather_varying_unit_under_weather_mode_none_raises(self):
         """A flagged unit is an error rather than silently simulated with

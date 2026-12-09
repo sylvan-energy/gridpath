@@ -20,6 +20,7 @@ import unittest
 import pandas as pd
 
 from db.create_database import main as create_database_main
+from tests.test_ra_toolkit.raw_data_fixtures import WEATHER_BINS_CSV, load_raw_tables
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
 )
@@ -67,13 +68,24 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
         ]
         create_database_main(create_db_args)
 
+        # Store the data the tests share (the steps' input CSVs apply to one
+        # run only)
+        load_raw_tables(
+            cls.db_path,
+            {
+                "user_defined_weather_bins": WEATHER_BINS_CSV,
+                "user_defined_monte_carlo_timeseries": "./csvs_test_examples"
+                "/raw_data_ra_toolkit/project/opchar"
+                "/user_defined_monte_carlo_timeseries_var_only.csv",
+                "raw_data_var_profiles": VAR_PROFILES_CSV,
+                "raw_data_var_project_units": VAR_UNITS_CSV,
+            },
+        )
+
         # Create monte carlo weather draws (prerequisite)
         weather_draws_args = [
             "--database",
             cls.db_path,
-            "--input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-            "/user_defined_monte_carlo_weather_bins.csv",
             "--weather_draws_seed",
             "0",
             "--n_iterations",
@@ -88,17 +100,6 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
         weather_profiles_args = [
             "--database",
             cls.db_path,
-            "--timeseries_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/"
-            "/user_defined_monte_carlo_timeseries_var_only.csv",
-            "--timeseries_type",
-            "var_profiles",
-            "--raw_data_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
-            "/var_profiles/pudl_ra_toolkit_var_profiles.csv",
-            "--units_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/"
-            "/user_defined_var_project_units.csv",
             "--study_year",
             "2026",
             "--quiet",

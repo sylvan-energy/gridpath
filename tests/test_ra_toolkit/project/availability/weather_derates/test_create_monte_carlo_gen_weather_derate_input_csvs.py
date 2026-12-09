@@ -21,6 +21,7 @@ import unittest
 import pandas as pd
 
 from db.create_database import main as create_database_main
+from tests.test_ra_toolkit.raw_data_fixtures import WEATHER_BINS_CSV, load_raw_tables
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
 )
@@ -68,13 +69,24 @@ class TestCreateMonteCarloGenWeatherDerateInputCsvs(unittest.TestCase):
         ]
         create_database_main(create_db_args)
 
+        # Store the data the tests share (the steps' input CSVs apply to one
+        # run only)
+        load_raw_tables(
+            cls.db_path,
+            {
+                "user_defined_weather_bins": WEATHER_BINS_CSV,
+                "user_defined_monte_carlo_timeseries": "./csvs_test_examples"
+                "/raw_data_ra_toolkit/project/availability"
+                "/user_defined_monte_carlo_timeseries_thermal_only.csv",
+                "raw_data_availability_profiles": DERATES_CSV,
+                "raw_data_unit_availability_params": UNIT_PARAMS_CSV,
+            },
+        )
+
         # Create monte carlo weather draws (prerequisite)
         weather_draws_args = [
             "--database",
             cls.db_path,
-            "--input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-            "/user_defined_monte_carlo_weather_bins.csv",
             "--weather_draws_seed",
             "0",
             "--n_iterations",
@@ -89,17 +101,6 @@ class TestCreateMonteCarloGenWeatherDerateInputCsvs(unittest.TestCase):
         weather_profiles_args = [
             "--database",
             cls.db_path,
-            "--timeseries_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/availability/"
-            "/user_defined_monte_carlo_timeseries_thermal_only.csv",
-            "--timeseries_type",
-            "availability",
-            "--raw_data_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/availability"
-            "/user_defined_weather_derates.csv",
-            "--units_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/availability/"
-            "/user_defined_unit_availability_params.csv",
             "--study_year",
             "2026",
             "--quiet",

@@ -98,6 +98,11 @@ Input prerequisites
 This module assumes the following raw input database tables have been populated:
     * user_defined_weather_bins
 
+Load the weather bins with the ``load_raw_data`` step. The
+``create_monte_carlo_weather_draw_profiles`` step reads the same bins, and the
+draws stored by this step refer to them by ``weather_bins_id``, so the bins
+are not a per-run input CSV.
+
 =========
 Settings
 =========
@@ -122,7 +127,6 @@ import numpy as np
 import pandas as pd
 
 from db.common_functions import spin_on_database_lock_generic, connect_to_database
-from db.common_functions import read_and_import_csv
 
 
 def parse_arguments(args):
@@ -140,10 +144,9 @@ def parse_arguments(args):
         "-csv",
         "--input_csv",
         default=None,
-        help="""This is the path to the CSV file containing the 
-                        weather bins. If not specified, the weather bins will be 
-                        assumed to have been already loaded into the 
-                        database.""",
+        help="Removed: load the weather bins into user_defined_weather_bins "
+        "with the load_raw_data step. The step raises an error if this is "
+        "given.",
     ),
     parser.add_argument(
         "-bins_id", "--weather_bins_id", default=1, help="Defaults to 1."
@@ -378,13 +381,18 @@ def main(args=None):
     if not parsed_args.quiet:
         print("Creating Monte Carlo weather draws...")
 
-    conn = connect_to_database(db_path=parsed_args.database)
-
-    # ### Load data from CSV
+    # Kept as an error instead of dropping the argument: unknown arguments are
+    # ignored, and the draws would then silently use whatever bins are stored
     if parsed_args.input_csv is not None:
-        read_and_import_csv(
-            conn=conn, f_path=parsed_args.input_csv, table="user_defined_weather_bins"
+        raise ValueError(
+            "The input_csv setting of create_monte_carlo_weather_draws has been "
+            "removed. Load the weather bins into user_defined_weather_bins with "
+            "the load_raw_data step instead; this step and "
+            "create_monte_carlo_weather_draw_profiles both read them from the "
+            "database."
         )
+
+    conn = connect_to_database(db_path=parsed_args.database)
 
     # ###################### Create the weather draws # ########################
     create_weather_draws(
