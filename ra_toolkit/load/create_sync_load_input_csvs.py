@@ -1,4 +1,5 @@
 # Copyright 2016-2025 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -29,8 +30,16 @@ Input prerequisites
 ===================
 
 This module assumes the following raw input database tables have been populated:
-    * raw_data_system_load
-    * user_defined_load_zone_units
+    * raw_data_system_load (unless ``load_profile_input_csv`` is given)
+    * user_defined_load_zone_units (unless ``units_input_csv`` is given)
+
+``load_profile_input_csv`` and ``units_input_csv`` (same columns as those
+tables) take the place of the tables' contents for this run only; nothing is
+written to the database. Use them to run the step once per load forecast
+(e.g., for several study years) against one raw database.
+
+Every unit in the zone/unit mapping must have load data for the same hours in
+each year; the step raises an error listing the gaps otherwise.
 
 The load_zone values in user_defined_load_zone_units must use the same zone
 vocabulary as the rest of the scenario's inputs — i.e., match the
@@ -41,6 +50,8 @@ project-level steps.
 Settings
 =========
     * database
+    * load_profile_input_csv
+    * units_input_csv
     * output_directory
     * load_scenario_id
     * load_scenario_name
@@ -61,12 +72,12 @@ from gridpath.common_functions import get_version_parser
 import os.path
 import pandas as pd
 
+from ra_toolkit.common_methods import attach_run_inputs, run_input_tables
 from ra_toolkit.load.common_methods import (
     create_load_scenario_csv,
     create_load_components_scenario_csv,
 )
 from db.common_functions import connect_to_database
-from db.common_functions import read_and_import_csv
 
 LOAD_SCENARIO_ID_DEFAULT = 1  # it's 6 in the test examples
 LOAD_SCENARIO_NAME_DEFAULT = "ra_toolkit"
@@ -93,17 +104,19 @@ def parse_arguments(args):
         "-l_csv",
         "--load_profile_input_csv",
         default=None,
-        help="""Path to the availability profiles CSV file to load into the 
-        raw_data_system_load table. If not specified, data will be assumed to 
-        have been already loaded into the database.""",
+        help="""Path to a CSV with the raw_data_system_load columns to use
+        instead of that table's contents for this run only (e.g., one of
+        several load forecasts). Nothing is written to the database. If not
+        specified, the raw_data_system_load table is used.""",
     )
     parser.add_argument(
         "-u_csv",
         "--units_input_csv",
         default=None,
-        help="""Path to the unit availability params CSV file to load into the 
-        user_defined_load_zone_units table. If not specified, data will be 
-        assumed to have been already loaded into the database.""",
+        help="""Path to a CSV with the user_defined_load_zone_units columns
+        to use instead of that table's contents for this run only. Nothing is
+        written to the database. If not specified, the
+        user_defined_load_zone_units table is used.""",
     )
 
     parser.add_argument(
@@ -223,6 +236,47 @@ def parse_arguments(args):
     return parsed_arguments
 
 
+def check_unit_coverage(conn):
+    """
+    Make sure every unit in user_defined_load_zone_units has load data for
+    every hour that any of those units has data for in each year. Each year
+    becomes a weather iteration, so a unit missing hours would otherwise
+    silently understate its zone's load in those hours (the per-zone sum
+    skips it).
+    """
+    gaps = conn.execute("""
+        WITH mapped AS (
+            SELECT DISTINCT unit FROM user_defined_load_zone_units
+        ),
+        year_hours AS (
+            SELECT year, COUNT(DISTINCT month || '-' || day_of_month || '-'
+            || hour_of_day) AS n_hours
+            FROM raw_data_system_load
+            WHERE unit IN (SELECT unit FROM mapped)
+            GROUP BY year
+        )
+        SELECT y.year, m.unit, COUNT(l.hour_of_day) AS n_unit_hours, y.n_hours
+        FROM year_hours AS y
+        CROSS JOIN mapped AS m
+        LEFT OUTER JOIN raw_data_system_load AS l
+        ON l.year = y.year
+        AND l.unit = m.unit
+        GROUP BY y.year, m.unit
+        HAVING COUNT(l.hour_of_day) != y.n_hours
+        ORDER BY y.year, m.unit;
+        """).fetchall()
+    if gaps:
+        examples = "; ".join(
+            f"{year} unit {unit} ({n_unit_hours} of {n_hours} hours)"
+            for (year, unit, n_unit_hours, n_hours) in gaps[:10]
+        )
+        raise ValueError(
+            f"The load data has gaps for {len(gaps)} (year, unit) pairs, "
+            f"e.g.: {examples}. Every unit in user_defined_load_zone_units "
+            f"needs data for the same hours in each year."
+        )
+
+
 def create_load_levels_csv(
     conn,
     output_directory,
@@ -240,6 +294,7 @@ def create_load_levels_csv(
     the aggregations and weights defined in the user_defined_load_zone_units
     table.
     """
+    check_unit_coverage(conn=conn)
 
     query = f"""
         SELECT load_zone, year AS weather_iteration, {stage_id} as stage_id, 
@@ -308,57 +363,54 @@ def main(args=None):
         os.path.join(parsed_args.output_directory, "load_levels"), exist_ok=True
     )
 
-    conn = connect_to_database(db_path=parsed_args.database)
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
+        db_path=parsed_args.database,
+        csv_by_table={
+            "raw_data_system_load": parsed_args.load_profile_input_csv,
+            "user_defined_load_zone_units": parsed_args.units_input_csv,
+        },
+    ) as run_inputs:
+        conn = connect_to_database(db_path=parsed_args.database)
 
-    # ### Load data from CSV
-    if parsed_args.load_profile_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.load_profile_input_csv,
-            table="raw_data_system_load",
-        )
+        try:
+            attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
-    if parsed_args.units_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.units_input_csv,
-            table="user_defined_load_zone_units",
-        )
+            if not parsed_args.skip_load_scenario:
+                create_load_scenario_csv(
+                    output_directory=parsed_args.output_directory,
+                    load_scenario_id=parsed_args.load_scenario_id,
+                    load_scenario_name=parsed_args.load_scenario_name,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
+                )
 
-    if not parsed_args.skip_load_scenario:
-        create_load_scenario_csv(
-            output_directory=parsed_args.output_directory,
-            load_scenario_id=parsed_args.load_scenario_id,
-            load_scenario_name=parsed_args.load_scenario_name,
-            load_components_scenario_id=parsed_args.load_components_scenario_id,
-            load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-            overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
-        )
+            if not parsed_args.skip_load_components:
+                create_load_components_scenario_csv(
+                    conn=conn,
+                    output_directory=parsed_args.output_directory,
+                    load_component_name=parsed_args.load_component,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_components_scenario_name=parsed_args.load_components_scenario_name,
+                    overwrite_load_components_csv=parsed_args.load_components_overwrite,
+                )
 
-    if not parsed_args.skip_load_components:
-        create_load_components_scenario_csv(
-            conn=conn,
-            output_directory=parsed_args.output_directory,
-            load_component_name=parsed_args.load_component,
-            load_components_scenario_id=parsed_args.load_components_scenario_id,
-            load_components_scenario_name=parsed_args.load_components_scenario_name,
-            overwrite_load_components_csv=parsed_args.load_components_overwrite,
-        )
+            if not parsed_args.skip_load_levels:
+                create_load_levels_csv(
+                    conn=conn,
+                    output_directory=parsed_args.output_directory,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    load_levels_scenario_name=parsed_args.load_levels_scenario_name,
+                    stage_id=parsed_args.stage_id,
+                    study_year=int(parsed_args.study_year),
+                    load_component_name=parsed_args.load_component,
+                    overwrite=parsed_args.load_levels_overwrite,
+                )
 
-    if not parsed_args.skip_load_levels:
-        create_load_levels_csv(
-            conn=conn,
-            output_directory=parsed_args.output_directory,
-            load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-            load_levels_scenario_name=parsed_args.load_levels_scenario_name,
-            stage_id=parsed_args.stage_id,
-            study_year=int(parsed_args.study_year),
-            load_component_name=parsed_args.load_component,
-            overwrite=parsed_args.load_levels_overwrite,
-        )
-
-    conn.commit()
-    conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

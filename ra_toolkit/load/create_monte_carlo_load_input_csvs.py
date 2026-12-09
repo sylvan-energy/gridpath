@@ -1,4 +1,5 @@
 # Copyright 2016-2025 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -32,6 +33,28 @@ indexed by ``weather_bins_id`` and ``weather_draws_id``) back to the historical
 hourly load in ``raw_data_system_load``. The resulting CSVs are tagged with
 the given load / load-components / load-levels scenario ids and names and are
 written to ``--output_directory``.
+
+---------------------------------------
+Load forecasts and multiple study years
+---------------------------------------
+
+The load data and the load zone/unit mapping can instead be passed as CSVs
+for a single run with ``--load_profile_input_csv`` and ``--units_input_csv``
+(same columns as ``raw_data_system_load`` and ``user_defined_load_zone_units``).
+They are loaded into a scratch database that takes the place of those tables
+for the run only; nothing is written to the raw database. The variable
+generation profile and weather derate steps take their inputs the same way. This is how to use several
+load forecasts -- for different study years, or several for the same study
+year -- with one raw database: run this step once per forecast, each time
+with its own CSV and its own load scenario ids. The weather draws only fix
+which historical calendar days are used, so the same ``weather_draws_id`` can
+serve every forecast for a study year, and a different ``weather_draws_id``
+(created with the matching ``--study_year``) serves each study year.
+
+A forecast must cover every historical day the draws can pick. If the load
+data is not in the database at all, list the forecast's weather years for the
+``load`` timeseries in ``user_defined_data_availability`` so that
+``create_monte_carlo_weather_draw_profiles`` draws from those years only.
 
 ===========
 Methodology
@@ -97,8 +120,14 @@ Input prerequisites
 
 This module assumes the following raw input database tables have been populated:
     * aux_weather_iterations (see the ``create_monte_carlo_draws`` step for how to create synthetic weather years and populate this table)
-    * raw_data_system_load
-    * user_defined_load_zone_units
+    * raw_data_system_load (unless ``load_profile_input_csv`` is given)
+    * user_defined_load_zone_units (unless ``units_input_csv`` is given)
+
+Before writing anything, the step checks that every synthetic day has a
+source day and that the load data has hours 1 through 24 of every drawn
+source day for every unit in the zone/unit mapping, and raises an error
+listing the gaps otherwise (a gap would silently understate a zone's load or
+drop timepoints).
 
 You must run **create_monte_carlo_draws** before running this module to
 populate the database with the raw data and the synthetic weather draws.
@@ -108,6 +137,8 @@ populate the database with the raw data and the synthetic weather draws.
 Settings
 =========
     * database
+    * load_profile_input_csv
+    * units_input_csv
     * weather_bins_id
     * weather_draws_id
     * output_directory
@@ -135,6 +166,7 @@ from gridpath.common_functions import get_version_parser
 import os.path
 import pandas as pd
 
+from ra_toolkit.common_methods import attach_run_inputs, run_input_tables
 from ra_toolkit.load.common_methods import (
     create_load_scenario_csv,
     create_load_components_scenario_csv,
@@ -168,6 +200,24 @@ def parse_arguments(args):
     parser = ArgumentParser(add_help=True, parents=[get_version_parser()])
 
     parser.add_argument("-db", "--database")
+    parser.add_argument(
+        "-l_csv",
+        "--load_profile_input_csv",
+        default=None,
+        help="""Path to a CSV with the raw_data_system_load columns to use
+        instead of that table's contents for this run only (e.g., one of
+        several load forecasts). Nothing is written to the database. If not
+        specified, the raw_data_system_load table is used.""",
+    )
+    parser.add_argument(
+        "-u_csv",
+        "--units_input_csv",
+        default=None,
+        help="""Path to a CSV with the user_defined_load_zone_units columns
+        to use instead of that table's contents for this run only. Nothing is
+        written to the database. If not specified, the
+        user_defined_load_zone_units table is used.""",
+    )
 
     parser.add_argument(
         "-bins_id",
@@ -291,6 +341,87 @@ def parse_arguments(args):
     return parsed_arguments
 
 
+def check_drawn_day_coverage(conn, weather_bins_id, weather_draws_id):
+    """
+    Make sure every synthetic day of the weather draws has a source day and
+    that the load data covers hours 1 through 24 of every drawn source day
+    for every unit in user_defined_load_zone_units. A gap would otherwise
+    silently understate a zone's load (the per-zone sum skips the missing
+    unit) or drop timepoints, which fails only when the model loads.
+    """
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(aux_weather_iterations);")
+    }
+    if not {"load_year", "load_month", "load_day_of_month"} <= columns:
+        raise ValueError(
+            "aux_weather_iterations has no source days for the 'load' "
+            "timeseries. Run create_monte_carlo_weather_draw_profiles for "
+            "the 'load' timeseries first."
+        )
+
+    draws_filter = "weather_bins_id = ? AND weather_draws_id = ?"
+    draws_params = (weather_bins_id, weather_draws_id)
+
+    n_draws, n_unassigned = conn.execute(
+        f"""
+        SELECT COUNT(*),
+        SUM(load_year IS NULL OR load_month IS NULL OR load_day_of_month IS NULL)
+        FROM aux_weather_iterations
+        WHERE {draws_filter};
+        """,
+        draws_params,
+    ).fetchone()
+    if n_draws == 0:
+        raise ValueError(
+            f"No weather draws found for weather_bins_id {weather_bins_id} "
+            f"and weather_draws_id {weather_draws_id}."
+        )
+    if n_unassigned:
+        raise ValueError(
+            f"{n_unassigned} synthetic days of weather_bins_id "
+            f"{weather_bins_id} / weather_draws_id {weather_draws_id} have no "
+            f"source day for the 'load' timeseries (see the warnings from "
+            f"create_monte_carlo_weather_draw_profiles)."
+        )
+
+    gaps = conn.execute(
+        f"""
+        SELECT d.load_year, d.load_month, d.load_day_of_month, u.unit,
+        COUNT(l.hour_of_day) AS n_hours
+        FROM (
+            SELECT DISTINCT load_year, load_month, load_day_of_month
+            FROM aux_weather_iterations
+            WHERE {draws_filter}
+        ) AS d
+        CROSS JOIN (
+            SELECT DISTINCT unit FROM user_defined_load_zone_units
+        ) AS u
+        LEFT OUTER JOIN raw_data_system_load AS l
+        ON l.year = d.load_year
+        AND l.month = d.load_month
+        AND l.day_of_month = d.load_day_of_month
+        AND l.unit = u.unit
+        GROUP BY d.load_year, d.load_month, d.load_day_of_month, u.unit
+        HAVING COUNT(l.hour_of_day) != 24
+        OR MIN(l.hour_of_day) != 1
+        OR MAX(l.hour_of_day) != 24
+        ORDER BY d.load_year, d.load_month, d.load_day_of_month, u.unit;
+        """,
+        draws_params,
+    ).fetchall()
+    if gaps:
+        examples = "; ".join(
+            f"{year}-{month:02d}-{day:02d} unit {unit} ({n_hours} hours)"
+            for (year, month, day, unit, n_hours) in gaps[:10]
+        )
+        raise ValueError(
+            f"The load data does not cover hours 1-24 of {len(gaps)} drawn "
+            f"(source day, unit) pairs, e.g.: {examples}. The load data must "
+            f"cover every weather year the draws can pick for every unit in "
+            f"user_defined_load_zone_units."
+        )
+
+
 def create_load_levels_csv(
     conn,
     weather_bins_id,
@@ -307,92 +438,88 @@ def create_load_levels_csv(
     This module will create load profiles for each synthetic weather
     iteration created with the ``create_monte_carlo_draws`` GridPath Data
     Toolkit module (based on the weather_bins_id and weather_draws_id).
+
+    Rows are written one weather iteration at a time (draws, then load zones
+    in their order of first appearance in user_defined_load_zone_units, then
+    hours) to keep memory bounded for large ensembles.
     """
-    c = conn.cursor()
+    check_drawn_day_coverage(
+        conn=conn,
+        weather_bins_id=weather_bins_id,
+        weather_draws_id=weather_draws_id,
+    )
 
-    # Get load zone units
-    df = pd.read_sql("""SELECT * FROM user_defined_load_zone_units;""", conn)
+    filename = os.path.join(
+        output_directory,
+        "load_levels",
+        f"{load_levels_scenario_id}_{load_levels_scenario_name}.csv",
+    )
 
-    # Create a dictionary of the form {timeseries: project: [units]}
-    load_zone_unit_dict = {}
+    weather_iterations = [
+        row[0]
+        for row in conn.execute(
+            """
+            SELECT DISTINCT weather_iteration
+            FROM aux_weather_iterations
+            WHERE weather_bins_id = ?
+            AND weather_draws_id = ?
+            ORDER BY weather_iteration;
+            """,
+            (weather_bins_id, weather_draws_id),
+        ).fetchall()
+    ]
 
-    for index, row in df.iterrows():
-        if row["load_zone"] not in load_zone_unit_dict.keys():
-            load_zone_unit_dict[row["load_zone"]] = [(row["unit"], row["unit_weight"])]
+    # Zones in their order of first appearance (a plain scan, so this also
+    # works when the table is a run-input view, which has no rowid)
+    zones = list(
+        dict.fromkeys(
+            row[0]
+            for row in conn.execute(
+                "SELECT load_zone FROM user_defined_load_zone_units;"
+            )
+        )
+    )
+    zone_order_sql = " ".join("WHEN ? THEN " + str(n) for n in range(len(zones)))
+
+    query = f"""
+        SELECT u.load_zone, w.weather_iteration, {stage_id} AS stage_id,
+        {study_year}*10000+(w.draw_number-1)*24+l.hour_of_day AS timepoint,
+        '{load_component_name}' AS load_component,
+        SUM(l.value * u.unit_weight) AS load_mw
+        FROM aux_weather_iterations AS w
+        JOIN raw_data_system_load AS l
+        ON l.year = w.load_year
+        AND l.month = w.load_month
+        AND l.day_of_month = w.load_day_of_month
+        JOIN user_defined_load_zone_units AS u
+        ON u.unit = l.unit
+        WHERE w.weather_bins_id = ?
+        AND w.weather_draws_id = ?
+        AND w.weather_iteration = ?
+        GROUP BY u.load_zone, w.draw_number, l.hour_of_day
+        ORDER BY w.draw_number, CASE u.load_zone {zone_order_sql} END,
+        l.hour_of_day
+        ;
+        """
+
+    for n, weather_iteration in enumerate(weather_iterations):
+        df = pd.read_sql(
+            query,
+            con=conn,
+            params=(weather_bins_id, weather_draws_id, weather_iteration, *zones),
+        )
+        if not os.path.exists(filename) or (overwrite_load_levels_csv and n == 0):
+            mode = "w"
+            write_header = True
         else:
-            load_zone_unit_dict[row["project"]].append(
-                (row["unit"], row["unit_weight"])
-            )
-
-    draws = c.execute(f"""
-                SELECT weather_iteration, draw_number,
-                load_year, load_month,
-                load_day_of_month
-                FROM aux_weather_iterations
-                WHERE weather_bins_id = {weather_bins_id}
-                AND weather_draws_id = {weather_draws_id}
-                ;
-                """).fetchall()
-
-    draw_n = 0
-    for d in draws:
-        weather_iteration, draw_number, year, month, day_of_month = d
-        for load_zone in load_zone_unit_dict.keys():
-            unit_queries = [f"""
-                SELECT year, month, day_of_month, hour_of_day, unit, 
-                value * {weight} as weighted_load
-                FROM raw_data_system_load
-                WHERE year = {year}
-                AND month = {month}
-                AND day_of_month = {day_of_month}
-                AND unit = '{unit}'
-                """ for (unit, weight) in load_zone_unit_dict[load_zone]]
-
-            union_query = " UNION ".join(unit_queries)
-
-            load_zone_query = (
-                f"""
-                        SELECT 
-                        '{load_zone}' AS load_zone,
-                        {weather_iteration} AS weather_iteration, 
-                        {stage_id} AS stage_id,
-                        {study_year}*10000+({draw_number}-1)*24+hour_of_day AS 
-                        timepoint, 
-                        '{load_component_name}' AS load_component,
-                        sum(weighted_load) AS load_mw
-                        FROM (
-                    """
-                + union_query
-                + f""")
-                    GROUP BY year, month, day_of_month, hour_of_day
-                    ;
-                    """
-            )
-
-            # Put into a dataframe and add to file
-            df = pd.read_sql(load_zone_query, con=conn)
-
-            filename = os.path.join(
-                output_directory,
-                "load_levels",
-                f"{load_levels_scenario_id}_{load_levels_scenario_name}.csv",
-            )
-            if not os.path.exists(filename) or (
-                overwrite_load_levels_csv and draw_n == 0
-            ):
-                mode = "w"
-                write_header = True
-            else:
-                mode = "a"
-                write_header = False
-            df.to_csv(
-                filename,
-                mode=mode,
-                header=write_header,
-                index=False,
-            )
-
-            draw_n += 1
+            mode = "a"
+            write_header = False
+        df.to_csv(
+            filename,
+            mode=mode,
+            header=write_header,
+            index=False,
+        )
 
 
 def main(args=None):
@@ -411,43 +538,54 @@ def main(args=None):
         os.path.join(parsed_args.output_directory, "load_levels"), exist_ok=True
     )
 
-    conn = connect_to_database(db_path=parsed_args.database)
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
+        db_path=parsed_args.database,
+        csv_by_table={
+            "raw_data_system_load": parsed_args.load_profile_input_csv,
+            "user_defined_load_zone_units": parsed_args.units_input_csv,
+        },
+    ) as run_inputs:
+        conn = connect_to_database(db_path=parsed_args.database)
 
-    if not parsed_args.skip_load_scenario:
-        create_load_scenario_csv(
-            output_directory=parsed_args.output_directory,
-            load_scenario_id=parsed_args.load_scenario_id,
-            load_scenario_name=parsed_args.load_scenario_name,
-            load_components_scenario_id=parsed_args.load_components_scenario_id,
-            load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-            overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
-        )
+        try:
+            attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
-    if not parsed_args.skip_load_components:
-        create_load_components_scenario_csv(
-            conn=conn,
-            output_directory=parsed_args.output_directory,
-            load_component_name=parsed_args.load_component,
-            load_components_scenario_id=parsed_args.load_components_scenario_id,
-            load_components_scenario_name=parsed_args.load_components_scenario_name,
-            overwrite_load_components_csv=parsed_args.load_components_overwrite,
-        )
+            if not parsed_args.skip_load_scenario:
+                create_load_scenario_csv(
+                    output_directory=parsed_args.output_directory,
+                    load_scenario_id=parsed_args.load_scenario_id,
+                    load_scenario_name=parsed_args.load_scenario_name,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    overwrite_load_scenario_csv=parsed_args.load_scenario_overwrite,
+                )
 
-    if not parsed_args.skip_load_levels:
-        create_load_levels_csv(
-            conn=conn,
-            weather_bins_id=parsed_args.weather_bins_id,
-            weather_draws_id=parsed_args.weather_draws_id,
-            output_directory=parsed_args.output_directory,
-            load_levels_scenario_id=parsed_args.load_levels_scenario_id,
-            load_levels_scenario_name=parsed_args.load_levels_scenario_name,
-            stage_id=parsed_args.stage_id,
-            study_year=int(parsed_args.study_year),
-            load_component_name=parsed_args.load_component,
-            overwrite_load_levels_csv=parsed_args.load_levels_overwrite,
-        )
+            if not parsed_args.skip_load_components:
+                create_load_components_scenario_csv(
+                    conn=conn,
+                    output_directory=parsed_args.output_directory,
+                    load_component_name=parsed_args.load_component,
+                    load_components_scenario_id=parsed_args.load_components_scenario_id,
+                    load_components_scenario_name=parsed_args.load_components_scenario_name,
+                    overwrite_load_components_csv=parsed_args.load_components_overwrite,
+                )
 
-    conn.close()
+            if not parsed_args.skip_load_levels:
+                create_load_levels_csv(
+                    conn=conn,
+                    weather_bins_id=parsed_args.weather_bins_id,
+                    weather_draws_id=parsed_args.weather_draws_id,
+                    output_directory=parsed_args.output_directory,
+                    load_levels_scenario_id=parsed_args.load_levels_scenario_id,
+                    load_levels_scenario_name=parsed_args.load_levels_scenario_name,
+                    stage_id=parsed_args.stage_id,
+                    study_year=int(parsed_args.study_year),
+                    load_component_name=parsed_args.load_component,
+                    overwrite_load_levels_csv=parsed_args.load_levels_overwrite,
+                )
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

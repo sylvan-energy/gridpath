@@ -22,6 +22,25 @@ the user-defined weather bins and unit mappings) with the RA Toolkit's
 .. automodule:: ra_toolkit.run_ra_toolkit
 .. automodule:: ra_toolkit.load_raw_data
 
+Stored data and per-run input CSVs
+==================================
+
+The raw database holds the data that the runs of a study share: load it once
+with the ``load_raw_data`` step, and every step reads it from there by
+default. A step's ``*_input_csv`` settings (e.g. ``load_profile_input_csv``,
+``units_input_csv``, ``outage_params_input_csv``) take the place of the
+corresponding tables' contents for that run only: the step reads the CSV,
+which has the same columns as the table, instead of the stored rows, and
+nothing is written to the database. Use them for data that differs from run
+to run, such as each of several load forecasts for the same weather years,
+and keep one settings CSV per such run. Data that several steps read, like
+the historical profiles, are best stored, so that they are loaded and indexed
+once.
+
+The weather bins (``user_defined_weather_bins``) are always read from the
+database: the weather draws stored there refer to them, and two steps read
+them.
+
 Note that the RA Toolkit steps take their project names from user-provided
 mapping tables (e.g. ``raw_data_var_project_units``,
 ``user_defined_load_zone_units``) rather than from the Data Toolkit's

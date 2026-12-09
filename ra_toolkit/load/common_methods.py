@@ -66,8 +66,9 @@ def create_load_components_scenario_csv(
             ;
             """
 
-    # Put into a dataframe and add to file
-    df = pd.read_sql(query, con=conn)
+    # Put into a dataframe and add to file, one row per zone (a zone may
+    # have several units)
+    df = pd.read_sql(query, con=conn).drop_duplicates(subset="load_zone")
 
     # Save CSV
     create_csv_generic(

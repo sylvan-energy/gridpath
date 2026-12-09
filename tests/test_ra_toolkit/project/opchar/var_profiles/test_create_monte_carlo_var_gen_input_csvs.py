@@ -13,12 +13,14 @@
 # limitations under the License.
 
 import os
+import sqlite3
 import tempfile
 import unittest
 
 import pandas as pd
 
 from db.create_database import main as create_database_main
+from tests.test_ra_toolkit.raw_data_fixtures import WEATHER_BINS_CSV, load_raw_tables
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
 )
@@ -27,6 +29,15 @@ from ra_toolkit.temporal.create_monte_carlo_weather_draw_profiles import (
 )
 from ra_toolkit.project.opchar.var_profiles.create_monte_carlo_var_gen_input_csvs import (
     main as create_monte_carlo_var_gen_input_csvs_main,
+)
+
+VAR_PROFILES_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/var_profiles/pudl_ra_toolkit_var_profiles.csv"
+)
+VAR_UNITS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/user_defined_var_project_units.csv"
 )
 
 
@@ -57,13 +68,24 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
         ]
         create_database_main(create_db_args)
 
+        # Store the data the tests share (the steps' input CSVs apply to one
+        # run only)
+        load_raw_tables(
+            cls.db_path,
+            {
+                "user_defined_weather_bins": WEATHER_BINS_CSV,
+                "user_defined_monte_carlo_timeseries": "./csvs_test_examples"
+                "/raw_data_ra_toolkit/project/opchar"
+                "/user_defined_monte_carlo_timeseries_var_only.csv",
+                "raw_data_var_profiles": VAR_PROFILES_CSV,
+                "raw_data_var_project_units": VAR_UNITS_CSV,
+            },
+        )
+
         # Create monte carlo weather draws (prerequisite)
         weather_draws_args = [
             "--database",
             cls.db_path,
-            "--input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-            "/user_defined_monte_carlo_weather_bins.csv",
             "--weather_draws_seed",
             "0",
             "--n_iterations",
@@ -78,17 +100,6 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
         weather_profiles_args = [
             "--database",
             cls.db_path,
-            "--timeseries_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/"
-            "/user_defined_monte_carlo_timeseries_var_only.csv",
-            "--timeseries_type",
-            "var_profiles",
-            "--raw_data_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
-            "/var_profiles/pudl_ra_toolkit_var_profiles.csv",
-            "--units_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/"
-            "/user_defined_var_project_units.csv",
             "--study_year",
             "2026",
             "--quiet",
@@ -171,6 +182,137 @@ class TestCreateMonteCarloVarGenInputCsvs(unittest.TestCase):
             "--quiet",
         ]
         create_monte_carlo_var_gen_input_csvs_main(args)
+
+    def make_out_dir(self):
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        return out_dir.name
+
+    def read_outputs(self, out_dir):
+        return {
+            f: pd.read_csv(os.path.join(out_dir, f))
+            for f in sorted(os.listdir(out_dir))
+            if f.endswith(".csv")
+        }
+
+    def assert_tables_row_counts(self, expected_by_table):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table, expected in expected_by_table.items():
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0],
+                expected,
+                table,
+            )
+
+    def test_profile_csv_replaces_stored_profiles_for_the_run(self):
+        """Profiles passed as CSVs are used instead of the stored ones by
+        every worker process, and nothing is stored."""
+        common_args = [
+            "--database",
+            self.db_path,
+            "--variable_generator_profile_scenario_id",
+            "1",
+            "--variable_generator_profile_scenario_name",
+            "test",
+            "--overwrite",
+            "--n_parallel_projects",
+            "2",
+            "--quiet",
+        ]
+        stored_dir = self.make_out_dir()
+        create_monte_carlo_var_gen_input_csvs_main(
+            common_args + ["--output_directory", stored_dir]
+        )
+
+        csv_dir = self.make_out_dir()
+        profiles = pd.read_csv(VAR_PROFILES_CSV)
+        profiles_csv = os.path.join(csv_dir, "half_profiles.csv")
+        profiles.assign(value=profiles["value"] * 0.5).to_csv(profiles_csv, index=False)
+        out_dir = self.make_out_dir()
+        create_monte_carlo_var_gen_input_csvs_main(
+            common_args
+            + [
+                "--output_directory",
+                out_dir,
+                "--variable_generator_profile_input_csv",
+                profiles_csv,
+                "--units_input_csv",
+                VAR_UNITS_CSV,
+            ]
+        )
+
+        stored = self.read_outputs(stored_dir)
+        halved = self.read_outputs(out_dir)
+        self.assertEqual(list(halved), list(stored))
+        self.assertTrue(stored)
+        for f in stored:
+            self.assertFalse(stored[f].empty, f)
+            pd.testing.assert_series_equal(
+                halved[f]["cap_factor"],
+                stored[f]["cap_factor"] * 0.5,
+                check_exact=False,
+                rtol=1e-9,
+                obj=f,
+            )
+        self.assert_tables_row_counts(
+            {
+                "raw_data_var_profiles": len(profiles),
+                "raw_data_var_project_units": len(pd.read_csv(VAR_UNITS_CSV)),
+            }
+        )
+
+    def first_drawn_day(self, timeseries_name):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        return conn.execute(
+            f"SELECT {timeseries_name}_year, {timeseries_name}_month, "
+            f"{timeseries_name}_day_of_month FROM aux_weather_iterations "
+            "ORDER BY weather_iteration, draw_number LIMIT 1;"
+        ).fetchone()
+
+    def write_without(self, csv_path, name, unit, year=None, month=None, day=None):
+        """Copy of the CSV without the unit's rows (on the given day)."""
+        df = pd.read_csv(csv_path)
+        drop = df["unit"] == unit
+        if year is not None:
+            drop &= (
+                (df["year"] == year)
+                & (df["month"] == month)
+                & (df["day_of_month"] == day)
+            )
+        path = os.path.join(self.make_out_dir(), name)
+        df[~drop].to_csv(path, index=False)
+        return path
+
+    def test_profile_gap_on_a_drawn_day_raises(self):
+        """A unit missing a drawn source day fails before anything is
+        written, instead of silently understating its project's profile."""
+        year, month, day = self.first_drawn_day("wind")
+        profiles_csv = self.write_without(
+            VAR_PROFILES_CSV, "gap.csv", "Wind", year, month, day
+        )
+        out_dir = self.make_out_dir()
+        with self.assertRaisesRegex(
+            ValueError,
+            f"'wind' timeseries, e.g.: project Wind unit Wind "
+            f"{year}-{month:02d}-{day:02d} \\(0 hours\\)",
+        ):
+            create_monte_carlo_var_gen_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--output_directory",
+                    out_dir,
+                    "--variable_generator_profile_input_csv",
+                    profiles_csv,
+                    "--units_input_csv",
+                    VAR_UNITS_CSV,
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
+        self.assertEqual(os.listdir(out_dir), [])
 
     @classmethod
     def tearDownClass(cls):

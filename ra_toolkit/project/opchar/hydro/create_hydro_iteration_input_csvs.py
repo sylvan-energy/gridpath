@@ -29,9 +29,9 @@ Input prerequisites
 ===================
 
 This module assumes the following raw input database tables have been populated:
-    * raw_data_project_hydro_opchars_by_year_month
-    * raw_data_hydro_years
-    * user_defined_balancing_type_horizons
+    * raw_data_project_hydro_opchars_by_year_month (unless ``project_hydro_opchars_by_year_month_input_csv`` is given)
+    * raw_data_hydro_years (unless ``hydro_years_input_csv`` is given)
+    * user_defined_balancing_type_horizons (unless ``balancing_type_horizons_input_csv`` is given)
 
 =========
 Settings
@@ -121,11 +121,11 @@ operational characteristics vary by hydro iteration but not by weather
 iteration (``varies_by_weather_iteration`` = 0, ``varies_by_hydro_iteration``
 = 1). Without ``--overwrite``, an existing iterations CSV is left in place.
 
-If the corresponding ``--*_input_csv`` paths are provided, the raw-data tables
-(``raw_data_project_hydro_opchars_by_year_month``, ``raw_data_hydro_years``,
-``user_defined_balancing_type_horizons``) are loaded from those CSVs before the
-inputs are built; otherwise the data is assumed to already be present in the
-database.
+If the corresponding ``--*_input_csv`` paths are provided, the CSVs (same
+columns as ``raw_data_project_hydro_opchars_by_year_month``,
+``raw_data_hydro_years`` and ``user_defined_balancing_type_horizons``) take the
+place of those tables' contents for this run only; nothing is written to the
+database. Otherwise the data are read from the database.
 """
 
 from argparse import ArgumentParser
@@ -136,7 +136,7 @@ import pandas as pd
 import sys
 
 from db.common_functions import connect_to_database
-from db.common_functions import read_and_import_csv
+from ra_toolkit.common_methods import attach_run_inputs, run_input_tables
 from ra_toolkit.project.stochastic.iterations import create_iterations_csv
 
 # TODO: leap years
@@ -158,29 +158,32 @@ def parse_arguments(args):
         "-h_opchar_y_m_csv",
         "--project_hydro_opchars_by_year_month_input_csv",
         default=None,
-        help="""Path to the CSV file to load into the 
-        raw_data_project_hydro_opchars_by_year_month table.
-            If not specified, data will be assumed to have been
-            already loaded into the database.""",
+        help="Path to a CSV file (same columns as the "
+        "raw_data_project_hydro_opchars_by_year_month table) that takes the "
+        "place of the table's contents for this run only; nothing is "
+        "written to the database. If not specified, the data are read from "
+        "the database.",
     )
 
     parser.add_argument(
         "-h_y_csv",
         "--hydro_years_input_csv",
         default=None,
-        help="""Path to the CSV file to load into the 
-        raw_data_hydro_years table.
-            If not specified, data will be assumed to have been
-            already loaded into the database.""",
+        help="Path to a CSV file (same columns as the "
+        "raw_data_hydro_years table) that takes the "
+        "place of the table's contents for this run only; nothing is "
+        "written to the database. If not specified, the data are read from "
+        "the database.",
     )
     parser.add_argument(
         "-bt_csv",
         "--balancing_type_horizons_input_csv",
         default=None,
-        help="""Path to the CSV file to load into the 
-        user_defined_balancing_type_horizons table.
-            If not specified, data will be assumed to have been
-            already loaded into the database.""",
+        help="Path to a CSV file (same columns as the "
+        "user_defined_balancing_type_horizons table) that takes the "
+        "place of the table's contents for this run only; nothing is "
+        "written to the database. If not specified, the data are read from "
+        "the database.",
     )
     parser.add_argument("-stage", "--stage_id", default=1, help="Defaults to 1.")
     parser.add_argument(
@@ -236,12 +239,14 @@ def calculate_from_project_year_month_data(
     output_directory,
     overwrite,
     hydro_balancing_type=None,
+    run_inputs=None,
 ):
     """
     Create hydro project CSVs for a temporal subscenario and a balancing
     type from year/month data.
     """
     conn = connect_to_database(db_path=db_path)
+    attach_run_inputs(conn=conn, run_inputs=run_inputs)
     c = conn.cursor()
 
     hydro_years = [y[0] for y in c.execute("""
@@ -387,6 +392,7 @@ def calculate_from_project_year_month_data_pool(pool_datum):
         overwrite,
         stage_id,
         hydro_balancing_type,
+        run_inputs,
     ) = pool_datum
 
     calculate_from_project_year_month_data(
@@ -398,6 +404,7 @@ def calculate_from_project_year_month_data_pool(pool_datum):
         overwrite=overwrite,
         stage_id=stage_id,
         hydro_balancing_type=hydro_balancing_type,
+        run_inputs=run_inputs,
     )
 
 
@@ -417,6 +424,15 @@ def main(args=None):
     if args is None:
         args = sys.argv[1:]
 
+    # Guard against re-entry on Windows: spawn re-imports __main__ in each
+    # worker, triggering main() again. current_process().name is set during
+    # prepare() before __main__ is re-imported, so it reliably identifies
+    # worker processes (unlike parent_process(), which isn't set until later).
+    # Checked first so that a re-entered worker returns before any database
+    # work or loading the run's input CSVs.
+    if current_process().name != "MainProcess":
+        return
+
     parsed_args = parse_arguments(args=args)
 
     if not parsed_args.quiet:
@@ -424,29 +440,25 @@ def main(args=None):
 
     os.makedirs(parsed_args.output_directory, exist_ok=True)
 
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
+        db_path=parsed_args.database,
+        csv_by_table={
+            "raw_data_project_hydro_opchars_by_year_month": parsed_args.project_hydro_opchars_by_year_month_input_csv,
+            "raw_data_hydro_years": parsed_args.hydro_years_input_csv,
+            "user_defined_balancing_type_horizons": parsed_args.balancing_type_horizons_input_csv,
+        },
+    ) as run_inputs:
+        make_hydro_iteration_csvs(parsed_args=parsed_args, run_inputs=run_inputs)
+
+
+def make_hydro_iteration_csvs(parsed_args, run_inputs):
+    """
+    :param parsed_args: the step's parsed arguments
+    :param run_inputs: the run's input CSVs (see run_input_tables), or None
+    """
     conn = connect_to_database(parsed_args.database)
-
-    # ### Load data from CSV
-    if parsed_args.project_hydro_opchars_by_year_month_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.project_hydro_opchars_by_year_month_input_csv,
-            table="raw_data_project_hydro_opchars_by_year_month",
-        )
-
-    if parsed_args.hydro_years_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.hydro_years_input_csv,
-            table="raw_data_hydro_years",
-        )
-
-    if parsed_args.balancing_type_horizons_input_csv is not None:
-        read_and_import_csv(
-            conn=conn,
-            f_path=parsed_args.balancing_type_horizons_input_csv,
-            table="user_defined_balancing_type_horizons",
-        )
+    attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
     c = conn.cursor()
     projects = [prj[0] for prj in c.execute("""
@@ -464,6 +476,7 @@ def main(args=None):
                 parsed_args.overwrite,
                 parsed_args.stage_id,
                 parsed_args.hydro_balancing_type,
+                run_inputs,
             ]
             for prj in projects
         ]
@@ -476,13 +489,6 @@ def main(args=None):
     conn.close()
 
     # Pool must use spawn to work properly on Linux.
-    # Guard against re-entry on Windows: spawn re-imports __main__ in each
-    # worker, triggering main() again. current_process().name is set during
-    # prepare() before __main__ is re-imported, so it reliably identifies
-    # worker processes (unlike parent_process(), which isn't set until later).
-    if current_process().name != "MainProcess":
-        return
-
     pool = get_context("spawn").Pool(int(parsed_args.n_parallel_projects))
 
     pool.map(calculate_from_project_year_month_data_pool, pool_data)

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -21,6 +22,15 @@ import pandas as pd
 from db.create_database import main as create_database_main
 from ra_toolkit.project.opchar.var_profiles.create_sync_var_gen_input_csvs import (
     main as create_sync_var_gen_input_csvs_main,
+)
+
+VAR_PROFILES_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/var_profiles/pudl_ra_toolkit_var_profiles.csv"
+)
+VAR_UNITS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar"
+    "/user_defined_var_project_units.csv"
 )
 
 
@@ -78,21 +88,9 @@ class TestCreateSyncVarGenInputCsvs(unittest.TestCase):
         (per weather iteration) instead of 1 through 8760."""
         out_dir = tempfile.TemporaryDirectory()
         self.addCleanup(out_dir.cleanup)
-        # Own scratch DB: the raw CSVs are loaded again here and the raw
-        # tables have UNIQUE constraints
-        db_path = os.path.join(out_dir.name, "study_year_test.db")
-        create_database_main(
-            [
-                "--database",
-                db_path,
-                "--db_schema",
-                "../ra_toolkit/raw_data_db_schema.sql",
-                "--quiet",
-            ]
-        )
         args = [
             "--database",
-            db_path,
+            self.db_path,
             "--variable_generator_profile_input_csv",
             "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/var_profiles/pudl_ra_toolkit_var_profiles.csv",
             "--units_input_csv",
@@ -175,6 +173,113 @@ class TestCreateSyncVarGenInputCsvs(unittest.TestCase):
                         ]
                     )
                 self.assertEqual(os.listdir(profile_dir), [])
+
+    def make_out_dir(self):
+        out_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(out_dir.cleanup)
+        return out_dir.name
+
+    def read_outputs(self, out_dir):
+        return {
+            f: pd.read_csv(os.path.join(out_dir, f))
+            for f in sorted(os.listdir(out_dir))
+            if f.endswith(".csv")
+        }
+
+    def assert_tables_row_counts(self, expected_by_table):
+        conn = sqlite3.connect(self.db_path)
+        self.addCleanup(conn.close)
+        for table, expected in expected_by_table.items():
+            self.assertEqual(
+                conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()[0],
+                expected,
+                table,
+            )
+
+    def run_profiles(self, profiles_csv):
+        out_dir = self.make_out_dir()
+        create_sync_var_gen_input_csvs_main(
+            [
+                "--database",
+                self.db_path,
+                "--variable_generator_profile_input_csv",
+                profiles_csv,
+                "--units_input_csv",
+                VAR_UNITS_CSV,
+                "--output_directory",
+                out_dir,
+                "--variable_generator_profile_scenario_id",
+                "1",
+                "--variable_generator_profile_scenario_name",
+                "test",
+                "--n_parallel_projects",
+                "2",
+                "--overwrite",
+                "--quiet",
+            ]
+        )
+        return self.read_outputs(out_dir)
+
+    def test_input_csvs_are_not_stored(self):
+        """The input CSVs apply to one run only: several profile cases can
+        be run against the same raw database, and nothing is stored."""
+        profiles = pd.read_csv(VAR_PROFILES_CSV)
+        half_csv = os.path.join(self.make_out_dir(), "half_profiles.csv")
+        profiles.assign(value=profiles["value"] * 0.5).to_csv(half_csv, index=False)
+
+        full = self.run_profiles(VAR_PROFILES_CSV)
+        half = self.run_profiles(half_csv)
+
+        self.assertTrue(full)
+        self.assertEqual(list(half), list(full))
+        for f in full:
+            self.assertFalse(full[f].empty, f)
+            pd.testing.assert_series_equal(
+                half[f]["cap_factor"],
+                full[f]["cap_factor"] * 0.5,
+                check_exact=False,
+                rtol=1e-9,
+                obj=f,
+            )
+        self.assert_tables_row_counts(
+            {"raw_data_var_profiles": 0, "raw_data_var_project_units": 0}
+        )
+
+    def test_profile_gap_raises(self):
+        profiles = pd.read_csv(VAR_PROFILES_CSV)
+        gap_csv = os.path.join(self.make_out_dir(), "gap.csv")
+        profiles[
+            ~(
+                (profiles["unit"] == "Wind")
+                & (profiles["year"] == 2011)
+                & (profiles["month"] == 7)
+                & (profiles["day_of_month"] == 4)
+                & (profiles["hour_of_day"] == 18)
+            )
+        ].to_csv(gap_csv, index=False)
+        # Compared with the other units of its timeseries (Solar and Hybrid
+        # are in another timeseries), so put Solar in Wind's
+        units = pd.read_csv(VAR_UNITS_CSV)
+        units.loc[units["unit"] == "Solar", "timeseries_name"] = "wind"
+        units_csv = os.path.join(self.make_out_dir(), "units.csv")
+        units.to_csv(units_csv, index=False)
+        with self.assertRaisesRegex(
+            ValueError, "project Wind 2011 unit Wind \\(8759 of 8760 hours\\)"
+        ):
+            create_sync_var_gen_input_csvs_main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--variable_generator_profile_input_csv",
+                    gap_csv,
+                    "--units_input_csv",
+                    units_csv,
+                    "--output_directory",
+                    self.make_out_dir(),
+                    "--overwrite",
+                    "--quiet",
+                ]
+            )
 
     @classmethod
     def tearDownClass(cls):

@@ -31,8 +31,8 @@ What this step does
 
 This module runs a Monte Carlo unit-outage simulation and writes the resulting
 exogenous availability (derate) input CSVs. Using the per-unit availability
-parameters loaded from ``--outage_params_input_csv`` (into the
-``raw_data_unit_availability_params`` table) -- forced-outage rates
+parameters in the ``raw_data_unit_availability_params`` table (or in
+``--outage_params_input_csv`` for this run) -- forced-outage rates
 (``unit_for``), mean time to repair (``unit_mttr``), the number of units
 (``n_units``), the unit weight, and the per-unit outage model
 (``unit_fo_model``) -- it simulates ``--n_iterations`` independent outage
@@ -84,7 +84,8 @@ by hour with the weather: set its ``unit_for_varies_by_weather`` to 1 and
 provide its hourly forced outage rates by historical date (e.g. a
 temperature-dependent forced outage rate curve applied to the historical
 temperature series) in the ``raw_data_unit_forced_outage_rate_profiles``
-table (``--forced_outage_rate_profile_input_csv`` loads them; columns
+table (or pass them for this run with
+``--forced_outage_rate_profile_input_csv``; columns
 ``year, month, day_of_month, hour_of_day, unit, value``). The unit's
 ``unit_for`` is then ignored. ``--weather_mode`` says which forced outage
 rate series each weather iteration sees:
@@ -167,12 +168,13 @@ Input prerequisites
 This module assumes the following raw input database table has been populated:
     * raw_data_unit_availability_params
 
-This table can be populated ahead of time, or loaded at run time by passing
-``--outage_params_input_csv``. Units that use the ``historical_year`` outage
-model additionally read their derate series from the CSV passed via
-``--historical_availability_csv``. Units whose forced outage rate varies by
-weather read ``raw_data_unit_forced_outage_rate_profiles`` (loaded at run
-time by ``--forced_outage_rate_profile_input_csv``) and, under
+``--outage_params_input_csv`` (same columns as the table) takes the place of
+the table's contents for this run only; nothing is written to the database.
+Units that use the ``historical_year`` outage model additionally read their
+derate series from the CSV passed via ``--historical_availability_csv``. Units
+whose forced outage rate varies by weather read
+``raw_data_unit_forced_outage_rate_profiles`` (or, for this run only,
+``--forced_outage_rate_profile_input_csv``) and, under
 ``--weather_mode monte_carlo``, ``aux_weather_iterations``.
 
 =========
@@ -212,8 +214,11 @@ import pandas as pd
 import sys
 
 from db.common_functions import connect_to_database
-from db.common_functions import read_and_import_csv
-from ra_toolkit.common_methods import create_csv_generic
+from ra_toolkit.common_methods import (
+    attach_run_inputs,
+    create_csv_generic,
+    run_input_tables,
+)
 
 WEATHER_MODES = ["none", "sync", "monte_carlo"]
 FORCED_OUTAGE_RATE_PROFILES_TABLE = "raw_data_unit_forced_outage_rate_profiles"
@@ -234,10 +239,10 @@ def parse_arguments(args):
         "-o_csv",
         "--outage_params_input_csv",
         default=None,
-        help="""Path to the unit availability  params CSV file to load into the 
-        raw_data_unit_availability_params table in the database. If not 
-        specified, data will be assumed to have been already loaded into the 
-        database.""",
+        help="Path to a unit availability params CSV file (same columns as "
+        "the raw_data_unit_availability_params table) that takes the place of "
+        "the table's contents for this run only; nothing is written to the "
+        "database. If not specified, the params are read from the database.",
     )
     parser.add_argument(
         "-hist_csv",
@@ -253,11 +258,12 @@ def parse_arguments(args):
         "-for_csv",
         "--forced_outage_rate_profile_input_csv",
         default=None,
-        help="""Path to the hourly forced outage rate profiles CSV file to load
-        into the raw_data_unit_forced_outage_rate_profiles table (columns: year,
-        month, day_of_month, hour_of_day, unit, value), read for the units with
-        unit_for_varies_by_weather = 1. If not specified, data will be assumed
-        to have been already loaded into the database.""",
+        help="Path to an hourly forced outage rate profiles CSV file (same "
+        "columns as the raw_data_unit_forced_outage_rate_profiles table: "
+        "year, month, day_of_month, hour_of_day, unit, value), read for the "
+        "units with unit_for_varies_by_weather = 1. It takes the place of the "
+        "table's contents for this run only; nothing is written to the "
+        "database. If not specified, the profiles are read from the database.",
     )
     parser.add_argument("-stage", "--stage_id", default=1, help="Defaults to 1.")
     parser.add_argument(
@@ -909,11 +915,13 @@ def simulate_all_project_iterations(pool_datum):
         filepath,
         print_ones,
         historical_data,
+        run_inputs,
     ] = pool_datum
 
     # Reconnect to database in this process
     conn = connect_to_database(conn_string)
     try:
+        attach_run_inputs(conn=conn, run_inputs=run_inputs)
         simulate_all_project_iterations_with_conn(
             conn=conn,
             project=project,
@@ -1039,23 +1047,25 @@ def main(args=None):
     if not parsed_args.quiet:
         print("Creating availability iteration CSVs...")
 
+    # Run-specific input CSVs take the place of the raw tables' contents
+    with run_input_tables(
+        db_path=parsed_args.database,
+        csv_by_table={
+            "raw_data_unit_availability_params": parsed_args.outage_params_input_csv,
+            FORCED_OUTAGE_RATE_PROFILES_TABLE: parsed_args.forced_outage_rate_profile_input_csv,
+        },
+    ) as run_inputs:
+        make_availability_iteration_csvs(parsed_args=parsed_args, run_inputs=run_inputs)
+
+
+def make_availability_iteration_csvs(parsed_args, run_inputs):
+    """
+    :param parsed_args: the step's parsed arguments
+    :param run_inputs: the run's input CSVs (see run_input_tables), or None
+    """
     conn = connect_to_database(parsed_args.database)
     try:
-
-        # ### Load data from CSV
-        if parsed_args.outage_params_input_csv is not None:
-            read_and_import_csv(
-                conn=conn,
-                f_path=parsed_args.outage_params_input_csv,
-                table="raw_data_unit_availability_params",
-            )
-
-        if parsed_args.forced_outage_rate_profile_input_csv is not None:
-            read_and_import_csv(
-                conn=conn,
-                f_path=parsed_args.forced_outage_rate_profile_input_csv,
-                table=FORCED_OUTAGE_RATE_PROFILES_TABLE,
-            )
+        attach_run_inputs(conn=conn, run_inputs=run_inputs)
 
         # Load historical availability data if provided
         # Not loaded into the database for now
@@ -1173,6 +1183,7 @@ def main(args=None):
                     filepath,
                     parsed_args.print_ones,
                     historical_data,
+                    run_inputs,
                 ]
             )
 

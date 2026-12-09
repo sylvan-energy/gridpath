@@ -19,11 +19,29 @@ import unittest
 import pandas as pd
 
 from db.create_database import main as create_database_main
+from tests.test_ra_toolkit.raw_data_fixtures import (
+    WEATHER_BINS_CSV,
+    count_rows,
+    load_raw_tables,
+)
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
 )
 from ra_toolkit.project.opchar.hydro.create_hydro_iteration_input_csvs import (
     main as create_hydro_iteration_input_csvs_main,
+)
+
+HYDRO_OPCHARS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
+    "/ra_toolkit_hydro.csv"
+)
+BT_HORIZONS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
+    "/user_defined_bt_horizons.csv"
+)
+HYDRO_YEARS_CSV = (
+    "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
+    "/user_defined_hydro_years.csv"
 )
 
 
@@ -54,13 +72,22 @@ class TestCreateHydroIterationInputCsvs(unittest.TestCase):
         ]
         create_database_main(create_db_args)
 
+        # Store the data the tests share (the steps' input CSVs apply to one
+        # run only)
+        load_raw_tables(
+            cls.db_path,
+            {
+                "user_defined_weather_bins": WEATHER_BINS_CSV,
+                "raw_data_project_hydro_opchars_by_year_month": HYDRO_OPCHARS_CSV,
+                "user_defined_balancing_type_horizons": BT_HORIZONS_CSV,
+                "raw_data_hydro_years": HYDRO_YEARS_CSV,
+            },
+        )
+
         # Create monte carlo weather draws (prerequisite)
         weather_draws_args = [
             "--database",
             cls.db_path,
-            "--input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/monte_carlo_weather"
-            "/user_defined_monte_carlo_weather_bins.csv",
             "--weather_draws_seed",
             "0",
             "--n_iterations",
@@ -70,35 +97,6 @@ class TestCreateHydroIterationInputCsvs(unittest.TestCase):
             "--quiet",
         ]
         create_monte_carlo_weather_draws_main(weather_draws_args)
-
-        # Load hydro raw data once so individual tests don't re-insert it
-        # (repeated INSERT would hit the UNIQUE constraint).
-        load_hydro_args = [
-            "--database",
-            cls.db_path,
-            "--project_hydro_opchars_by_year_month_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
-            "/ra_toolkit_hydro.csv",
-            "--balancing_type_horizons_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
-            "/user_defined_bt_horizons.csv",
-            "--hydro_years_input_csv",
-            "./csvs_test_examples/raw_data_ra_toolkit/project/opchar/hydro"
-            "/user_defined_hydro_years.csv",
-            "--stage_id",
-            "1",
-            "--hydro_operational_chars_scenario_id",
-            "0",
-            "--hydro_operational_chars_scenario_name",
-            "setup_only",
-            "--output_directory",
-            "./csvs_test_examples/project/opchar/hydro_operational_chars",
-            "--n_parallel_projects",
-            "1",
-            "--quiet",
-            "--overwrite",
-        ]
-        create_hydro_iteration_input_csvs_main(load_hydro_args)
 
     def test_parallel_matches_serial(self):
         """n_parallel_projects=4 produces byte-identical CSVs to n_parallel_projects=1.
@@ -176,6 +174,75 @@ class TestCreateHydroIterationInputCsvs(unittest.TestCase):
             "--overwrite",
         ]
         create_hydro_iteration_input_csvs_main(args)
+
+    def test_input_csvs_apply_to_the_run_only(self):
+        """The hydro input CSVs take the place of the tables' contents in
+        the main process and in every worker: against a database without
+        hydro data, the CSVs written match the ones from the stored data, and
+        nothing is stored."""
+        csv_by_table = {
+            "raw_data_project_hydro_opchars_by_year_month": HYDRO_OPCHARS_CSV,
+            "raw_data_hydro_years": HYDRO_YEARS_CSV,
+            "user_defined_balancing_type_horizons": BT_HORIZONS_CSV,
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            empty_db_path = os.path.join(tmp_dir, "no_hydro_data.db")
+            create_database_main(
+                [
+                    "--database",
+                    empty_db_path,
+                    "--db_schema",
+                    "../ra_toolkit/raw_data_db_schema.sql",
+                    "--quiet",
+                ]
+            )
+            common_args = [
+                "--stage_id",
+                "1",
+                "--hydro_operational_chars_scenario_id",
+                "1",
+                "--hydro_operational_chars_scenario_name",
+                "test",
+                "--n_parallel_projects",
+                "2",
+                "--overwrite",
+                "--quiet",
+            ]
+            stored_dir = os.path.join(tmp_dir, "stored")
+            create_hydro_iteration_input_csvs_main(
+                ["--database", self.db_path, "--output_directory", stored_dir]
+                + common_args
+            )
+            csv_dir = os.path.join(tmp_dir, "from_csvs")
+            create_hydro_iteration_input_csvs_main(
+                [
+                    "--database",
+                    empty_db_path,
+                    "--output_directory",
+                    csv_dir,
+                    "--project_hydro_opchars_by_year_month_input_csv",
+                    HYDRO_OPCHARS_CSV,
+                    "--hydro_years_input_csv",
+                    HYDRO_YEARS_CSV,
+                    "--balancing_type_horizons_input_csv",
+                    BT_HORIZONS_CSV,
+                ]
+                + common_args
+            )
+
+            written = sorted(f for f in os.listdir(stored_dir) if f.endswith(".csv"))
+            self.assertTrue(written)
+            self.assertEqual(
+                sorted(f for f in os.listdir(csv_dir) if f.endswith(".csv")), written
+            )
+            for fname in written:
+                stored = pd.read_csv(os.path.join(stored_dir, fname))
+                self.assertFalse(stored.empty, fname)
+                pd.testing.assert_frame_equal(
+                    pd.read_csv(os.path.join(csv_dir, fname)), stored, obj=fname
+                )
+            for table in csv_by_table:
+                self.assertEqual(count_rows(empty_db_path, table), 0, table)
 
     @classmethod
     def tearDownClass(cls):
