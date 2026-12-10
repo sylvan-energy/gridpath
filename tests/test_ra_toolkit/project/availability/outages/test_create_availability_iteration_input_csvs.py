@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import filecmp
+import numpy as np
 import os
 import pandas as pd
 import sqlite3
@@ -23,7 +24,10 @@ import unittest
 from db.create_database import main as create_database_main
 from ra_toolkit.load_raw_data import main as load_raw_data_main
 from ra_toolkit.project.availability.outages.create_availability_iteration_input_csvs import (
+    get_temporal_structure,
+    get_weighted_availability_adjustment,
     main as create_availability_iteration_input_csvs_main,
+    simulate_project_availability,
 )
 from ra_toolkit.temporal.create_monte_carlo_weather_draws import (
     main as create_monte_carlo_weather_draws_main,
@@ -354,6 +358,84 @@ class TestCreateAvailabilityIterationInputCsvs(unittest.TestCase):
             self.assertIn(
                 f", {year}, {month}, {day_of_month}, 0)", str(context.exception)
             )
+
+
+class TestUnitWeightRounding(unittest.TestCase):
+    """
+    Unit weights that sum to 1 only in decimal (0.3 + 0.3 + 0.3 + 0.1 is
+    0.9999999999999999 in floating point) must still give a project
+    availability of exactly 1 when every unit is available
+    """
+
+    WEIGHTS = [0.3, 0.3, 0.3, 0.1]
+    STUDY_YEAR = 2026
+
+    def project_df(self):
+        return pd.DataFrame(
+            {
+                "unit": [f"U{i}" for i in range(len(self.WEIGHTS))],
+                "project": "P",
+                "n_units": 1,
+                "unit_weight": self.WEIGHTS,
+                "unit_fo_model": "Derate",
+                "unit_mttr": 24,
+                "hybrid_stor": None,
+            }
+        )
+
+    def unit_for_arrays(self, unit_for_by_unit):
+        n_tmps = len(get_temporal_structure(self.STUDY_YEAR)[1])
+        return {
+            unit: np.full(n_tmps, unit_for)
+            for unit, unit_for in unit_for_by_unit.items()
+        }
+
+    def adjustment(self, unit_for_by_unit):
+        adjustment, hyb_stor_adjustment = get_weighted_availability_adjustment(
+            project_df=self.project_df(),
+            tmps=get_temporal_structure(self.STUDY_YEAR)[1],
+            unit_for_arrays=self.unit_for_arrays(unit_for_by_unit),
+            user_provided_seeding=False,
+            project_iteration_seed=None,
+            max_integer_for_unit_outage_seeding=None,
+            hyb_stor_seed_unit_increment=None,
+        )
+        self.assertIsNone(hyb_stor_adjustment)
+        return adjustment
+
+    def test_all_units_available_is_exactly_one(self):
+        # The step adds weighted arrays one at a time; the builtin sum() of
+        # plain floats is compensated since Python 3.12 and would give 1.0
+        self.assertNotEqual(np.cumsum(self.WEIGHTS)[-1], 1.0)
+        adjustment = self.adjustment({"U0": 0, "U1": 0, "U2": 0, "U3": 0})
+        self.assertTrue((adjustment == 1.0).all())
+
+    def test_real_derate_is_kept(self):
+        adjustment = self.adjustment({"U0": 0, "U1": 0, "U2": 0, "U3": 0.2})
+        np.testing.assert_allclose(adjustment, 1 - 0.1 * 0.2, rtol=0, atol=1e-15)
+
+    def test_all_available_rows_are_not_written(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            filepath = os.path.join(tmp_dir, "P.csv")
+            simulate_project_availability(
+                project_df=self.project_df(),
+                project="P",
+                weather_iteration=0,
+                iteration_n=1,
+                unit_for_arrays=self.unit_for_arrays(
+                    {"U0": 0, "U1": 0, "U2": 0, "U3": 0}
+                ),
+                user_provided_seeding=False,
+                project_iteration_seed=None,
+                max_integer_for_unit_outage_seeding=None,
+                hyb_stor_seed_unit_increment=None,
+                stage_id=1,
+                study_year=self.STUDY_YEAR,
+                filepath=filepath,
+                print_ones=False,
+            )
+            with open(filepath) as f:
+                self.assertEqual(f.read(), "")
 
 
 if __name__ == "__main__":

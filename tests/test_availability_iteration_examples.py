@@ -122,10 +122,13 @@ class TestAvailabilityIterationExamples(unittest.TestCase):
             availability: self.get_outage_derates(BASE, 1, 2010, availability)
             for availability in [1, 2, 3]
         }
+        # A project with no rows has no outages in the subproblem (derates
+        # of 1 are not written)
+        gas = {availability: base[availability].get("Gas", {}) for availability in base}
         # The three base timelines differ, so matching one is a real check
-        self.assertNotEqual(base[1]["Gas"], base[2]["Gas"])
-        self.assertNotEqual(base[1]["Gas"], base[3]["Gas"])
-        self.assertNotEqual(base[2]["Gas"], base[3]["Gas"])
+        self.assertNotEqual(gas[1], gas[2])
+        self.assertNotEqual(gas[1], gas[3])
+        self.assertNotEqual(gas[2], gas[3])
 
         for (weather, hydro, availability), base_availability in DRAWS.items():
             derates = self.get_outage_derates(
@@ -133,7 +136,7 @@ class TestAvailabilityIterationExamples(unittest.TestCase):
             )
             # Gas reads the slice of its weather iteration ...
             self.assertDictEqual(
-                derates["Gas"], base[base_availability]["Gas"], (weather, hydro)
+                derates.get("Gas", {}), gas[base_availability], (weather, hydro)
             )
             # ... and the other projects read what they do in the base example
             self.assertDictEqual(
