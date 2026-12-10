@@ -217,6 +217,9 @@ from ra_toolkit.common_methods import create_csv_generic
 
 WEATHER_MODES = ["none", "sync", "monte_carlo"]
 FORCED_OUTAGE_RATE_PROFILES_TABLE = "raw_data_unit_forced_outage_rate_profiles"
+# A weighted project availability this close to 1 is 1 up to floating-point
+# error in the unit weights; any real derate is many orders of magnitude larger
+WEIGHT_SUM_TOLERANCE = 1e-12
 
 
 def parse_arguments(args):
@@ -667,16 +670,36 @@ def get_weighted_availability_adjustment(
 
     # Only sum the unit outages if there were units, otherwise, pass None
     if project_outage_adjustment:
-        adjustment = sum(project_outage_adjustment)
+        adjustment = round_weight_sum_error_to_one(sum(project_outage_adjustment))
     else:
         adjustment = None
 
     if hybrid_stor:
-        hyb_stor_adjustment = sum(project_hyb_stor_outage_adjustment)
+        hyb_stor_adjustment = round_weight_sum_error_to_one(
+            sum(project_hyb_stor_outage_adjustment)
+        )
     else:
         hyb_stor_adjustment = None
 
     return adjustment, hyb_stor_adjustment
+
+
+def round_weight_sum_error_to_one(project_availability):
+    """
+    :param project_availability: array of weighted project availabilities
+    :return: the array with values within floating-point error of 1 set to
+        exactly 1
+
+    Unit weights that sum to 1 in decimal may not sum to exactly 1 in floating
+    point (0.3 + 0.3 + 0.3 + 0.1 = 0.9999999999999999), so a timepoint with
+    every unit available would otherwise get a derate just below 1 and escape
+    the filter that skips writing derates of 1.
+    """
+    return np.where(
+        np.isclose(project_availability, 1.0, rtol=0.0, atol=WEIGHT_SUM_TOLERANCE),
+        1.0,
+        project_availability,
+    )
 
 
 def simulate_project_availability(
