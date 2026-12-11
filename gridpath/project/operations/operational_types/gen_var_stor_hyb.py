@@ -50,7 +50,6 @@ from pyomo.environ import (
     value,
 )
 
-from db.common_functions import spin_on_database_lock
 from gridpath.auxiliary.auxiliary import (
     subset_init_by_param_value,
     subset_init_by_set_membership,
@@ -83,6 +82,7 @@ from gridpath.project.operations.operational_types.common_functions import (
     validate_opchars,
     validate_var_profiles,
     load_optype_model_data,
+    aggregate_variable_curtailment,
 )
 from gridpath.common_functions import create_results_df
 
@@ -477,12 +477,30 @@ def add_model_components(
         m.GEN_VAR_STOR_HYB_OPR_TMPS, rule=max_energy_in_storage_rule
     )
 
+    # For a project with no upward reserve variables, the total reserves
+    # constraint pins the storage reserve variable to zero and the storage
+    # headroom constraints reduce to bounds that the maximum discharge
+    # constraint and the next timepoint's energy tracking constraint
+    # already imply, so they are skipped (see the rules)
+    def max_stor_headroom_power_constraint_rule(mod, s, tmp):
+        if not getattr(d, headroom_variables)[s]:
+            return Constraint.Skip
+        return max_stor_headroom_power_rule(mod, s, tmp)
+
     m.GenVarStorHyb_Max_Stor_Headroom_Power_Constraint = Constraint(
-        m.GEN_VAR_STOR_HYB_OPR_TMPS, rule=max_stor_headroom_power_rule
+        m.GEN_VAR_STOR_HYB_OPR_TMPS, rule=max_stor_headroom_power_constraint_rule
     )
 
+    def max_stor_headroom_energy_constraint_rule(mod, s, tmp):
+        if (
+            not getattr(d, headroom_variables)[s]
+            and mod.next_tmp[tmp, mod.balancing_type_project[s]] != "."
+        ):
+            return Constraint.Skip
+        return max_stor_headroom_energy_rule(mod, s, tmp)
+
     m.GenVarStorHyb_Max_Stor_Headroom_Energy_Constraint = Constraint(
-        m.GEN_VAR_STOR_HYB_OPR_TMPS, rule=max_stor_headroom_energy_rule
+        m.GEN_VAR_STOR_HYB_OPR_TMPS, rule=max_stor_headroom_energy_constraint_rule
     )
 
     m.GenVarStorHyb_Total_Upward_Reserves_Constraint = Constraint(
@@ -745,6 +763,10 @@ def max_stor_headroom_power_rule(mod, s, tmp):
     The storage upward reserves cannot exceed the available headroom.
     Going from charging to non-charging also counts as headroom, doubling
     the maximum amount of potential headroom.
+
+    Skipped for a project with no upward reserve variables: the constraint
+    then reduces to a discharge limit that the maximum discharge
+    constraint implies.
     """
     return (
         mod.GenVarStorHyb_Upward_Reserves_from_Stor_MW[s, tmp]
@@ -776,6 +798,12 @@ def max_stor_headroom_energy_rule(mod, s, tmp):
     available energy in storage in that timepoint. Said differently,
     must have enough energy available to be at the new set point for the
     required setpoint duration (the timepoint duration by default).
+
+    Skipped for a project with no upward reserve variables when the
+    timepoint has a next timepoint in this subproblem: the constraint then
+    reduces to a non-negative ending energy, which the next timepoint's
+    non-negative starting energy implies. It is kept in the last timepoint
+    of a linear or linked horizon, where it is the only such bound.
     """
     return (
         mod.GenVarStorHyb_Upward_Reserves_from_Stor_MW[s, tmp]
@@ -1117,53 +1145,7 @@ def process_model_results(db, c, scenario_id, subscenarios, quiet):
     :param quiet:
     :return:
     """
-    if not quiet:
-        print("aggregate variable curtailment")
-
-    # Delete old aggregated variable curtailment results
-    del_sql = """
-        DELETE FROM results_project_curtailment_variable_periodagg 
-        WHERE scenario_id = ?;
-        """
-    spin_on_database_lock(
-        conn=db, cursor=c, sql=del_sql, data=(scenario_id,), many=False
-    )
-
-    # Aggregate variable curtailment (just scheduled curtailment)
-    insert_sql = """
-        INSERT INTO results_project_curtailment_variable_periodagg
-        (scenario_id, subproblem_id, stage_id, period, timepoint, 
-        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
-        load_zone, scheduled_curtailment_mw)
-        SELECT
-        scenario_id, subproblem_id, stage_id, period, timepoint, 
-        timepoint_weight, number_of_hours_in_timepoint, month, hour_of_day,
-        load_zone, scheduled_curtailment_mw
-        FROM (
-            SELECT scenario_id, subproblem_id, stage_id, period, 
-            timepoint, timepoint_weight, number_of_hours_in_timepoint, 
-            load_zone, 
-            sum(scheduled_curtailment_mw) AS scheduled_curtailment_mw
-            FROM results_project_timepoint
-            WHERE operational_type = 'gen_var_stor_hyb'
-            GROUP BY scenario_id, subproblem_id, stage_id, timepoint, load_zone
-        ) as agg_curtailment_tbl
-        JOIN (
-            SELECT subproblem_id, stage_id, timepoint, month, hour_of_day
-            FROM inputs_temporal
-            WHERE temporal_scenario_id = (
-                SELECT temporal_scenario_id 
-                FROM scenarios
-                WHERE scenario_id = ?
-                )
-        ) as tmp_info_tbl
-        USING (subproblem_id, stage_id, timepoint)
-        WHERE scenario_id = ?
-        ORDER BY subproblem_id, stage_id, load_zone, timepoint;"""
-
-    spin_on_database_lock(
-        conn=db, cursor=c, sql=insert_sql, data=(scenario_id, scenario_id), many=False
-    )
+    aggregate_variable_curtailment(db, c, scenario_id, quiet)
 
 
 # Validation

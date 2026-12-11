@@ -59,9 +59,41 @@ subscenario ID. This is done by ending the CSV filename for the subscenario
 ID with a dash followed by the default subscenario ID. For example,
 *3_base_with_change-1.csv* indicates that the subscenario ID 3 should use
 values from the default subscenario ID 1 except for the values specified in the
-3_base_with_change-1.csv.
+3_base_with_change-1.csv. Rows are matched on the primary key of the input
+table: a row of the CSV replaces the row of the default subscenario ID with
+the same key (or is added if there is none), and every other row of the
+default subscenario ID is copied. The default subscenario ID must be loaded
+first, so it must be lower than the IDs based on it.
+
+To remove rows of the default subscenario ID, add a ``remove_row`` column as
+the last column of the CSV and enter 1 in it for each row to remove (leave it
+blank for the other rows). A row to remove gives values in the primary-key
+columns only: all rows of the default subscenario ID with those values are
+left out. A primary-key column left blank matches any value, so a row with
+only the project filled in removes that project in all periods; at least one
+primary-key column must be filled in. For example, with a default subscenario
+ID that has rows for Coal and Gas in 2020 and 2030, the following CSV leaves
+out Coal altogether and Gas in 2020, and changes the capacity of Gas in 2030:
+
+.. code-block:: text
+
+    project,period,specified_capacity_mw,remove_row
+    Coal,,,1
+    Gas,2020,,1
+    Gas,2030,60,
+
+Removal applies only to the rows taken from the default subscenario ID: rows
+of the CSV that are not flagged are always loaded, so a project's rows can be
+replaced as a block by removing the project and listing its new rows. A row
+to remove that matches no row of the default subscenario ID is an error, as
+is a flagged row with values outside the primary-key columns. Because a blank
+matches any value, a row whose primary key contains an empty (NULL) value
+cannot be removed on its own, only together with the rows that share its
+other key values. The ``remove_row`` column can only be used in a CSV that is
+based on a default subscenario ID.
+
 .. warning:: This functionality is new and hasn't been extensively used and
-tested yet, so please proceed with caution.
+    tested yet, so please proceed with caution.
 
 A few subscenarios consist of multiple tables data for which is located
 inside CSVs in the same directory. For these subscenarios, the directory
@@ -71,6 +103,18 @@ specified in the *csv_structure.csv* file in the *filename* column. For
 example, a *temporal_scenario_id* directory must contain files named
 *period_params.csv*, *horizon_params.csv*, *structure.csv*, and
 *horizon_timepoints.csv*.
+
+To replace the data for a subscenario ID that is already in the database,
+load that ID with the *--delete* flag:
+
+>>> gridpath_load_csvs --database PATH/DO/DB --csv_location PATH/TO/CSVS --subscenario temporal_scenario_id --subscenario_id 1 --delete
+
+For a project-level subscenario, also give the project with *--project*. If
+scenarios use the ID, the script asks for confirmation first, as their
+results may no longer match their inputs; the scenarios keep pointing at the
+ID after it is reloaded. Pass *--yes* to proceed without asking (e.g. when
+running from a script with no terminal). Answering no exits with an error
+code and changes nothing.
 
 The *scenarios.csv* under the scenario folder contains the subscenario ID
 specifications for each scenario to be loaded. The user-defined name of the
@@ -158,6 +202,14 @@ def parse_arguments(args):
         default=False,
         action="store_true",
         help="Delete prior data. Defaults to False.",
+    )
+    parser.add_argument(
+        "--yes",
+        default=False,
+        action="store_true",
+        help="With '--delete', don't ask for confirmation when scenarios use "
+        "the data being replaced. For non-interactive use; without it, the "
+        "command fails when there is no input to read an answer from.",
     )
     parser.add_argument(
         "--turn_off_fk",
@@ -277,6 +329,7 @@ def load_single_subscenario_id_from_directory(
     project,
     delete_flag,
     quiet,
+    skip_confirmation=False,
 ):
     """
     :param conn: the database connection
@@ -289,6 +342,8 @@ def load_single_subscenario_id_from_directory(
     :param project: str; the project for which to load data
     :param delete_flag: boolean for whether to delete prior data
     :param quiet: boolean for whether to print output
+    :param skip_confirmation: boolean; with delete_flag, delete without asking
+        the user when scenarios use the data
     :return:
 
     Read and load all data for a particular subscenario ID (e.g. for
@@ -339,6 +394,7 @@ def load_single_subscenario_id_from_directory(
             project=project,
             base_table=base_table,
             base_subscenario=base_subscenario,
+            skip_confirmation=skip_confirmation,
         )
 
         # Delete prior data
@@ -446,46 +502,53 @@ def main(args=None):
 
     # connect to database
     conn = connect_to_database(db_path=db_path)
+    # Closing without a commit (e.g. after declining to delete prior data)
+    # rolls back any changes
+    try:
+        # Turn off foreign keys if requested
+        if parsed_args.turn_off_fk:
+            conn.execute("PRAGMA foreign_keys=OFF;")
 
-    # Turn off foreign keys if requested
-    if parsed_args.turn_off_fk:
-        conn.execute("PRAGMA foreign_keys=OFF;")
+        # Load all data in directory
+        if (
+            parsed_args.subscenario is None
+            and parsed_args.subscenario_id is None
+            and parsed_args.project is None
+        ):
+            load_all_from_csv_structure(
+                conn=conn,
+                csv_path=csv_path,
+                csv_structure=csv_structure,
+                quiet=parsed_args.quiet,
+            )
+        elif parsed_args.subscenario is not None and parsed_args.subscenario_id is None:
+            # Load all IDs for a subscenario-table
+            load_all_subscenario_ids_from_directory(
+                conn,
+                csv_path,
+                csv_structure,
+                parsed_args.subscenario,
+                parsed_args.quiet,
+            )
+        else:
+            # Load single subscenario ID (or project-subscenario ID)
+            load_single_subscenario_id_from_directory(
+                conn=conn,
+                csv_path=csv_path,
+                csv_structure=csv_structure,
+                subscenario=parsed_args.subscenario,
+                subscenario_id_to_load=parsed_args.subscenario_id,
+                project=parsed_args.project,
+                delete_flag=parsed_args.delete,
+                quiet=parsed_args.quiet,
+                skip_confirmation=parsed_args.yes,
+            )
 
-    # Load all data in directory
-    if (
-        parsed_args.subscenario is None
-        and parsed_args.subscenario_id is None
-        and parsed_args.project is None
-    ):
-        load_all_from_csv_structure(
-            conn=conn,
-            csv_path=csv_path,
-            csv_structure=csv_structure,
-            quiet=parsed_args.quiet,
-        )
-    elif parsed_args.subscenario is not None and parsed_args.subscenario_id is None:
-        # Load all IDs for a subscenario-table
-        load_all_subscenario_ids_from_directory(
-            conn, csv_path, csv_structure, parsed_args.subscenario, parsed_args.quiet
-        )
-    else:
-        # Load single subscenario ID (or project-subscenario ID)
-        load_single_subscenario_id_from_directory(
-            conn=conn,
-            csv_path=csv_path,
-            csv_structure=csv_structure,
-            subscenario=parsed_args.subscenario,
-            subscenario_id_to_load=parsed_args.subscenario_id,
-            project=parsed_args.project,
-            delete_flag=parsed_args.delete,
-            quiet=parsed_args.quiet,
-        )
+        update_db_last_modified(conn=conn, modification_type="inputs")
 
-    update_db_last_modified(conn=conn, modification_type="inputs")
-
-    # Commit and close connection
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def parse_row(row, csv_path):

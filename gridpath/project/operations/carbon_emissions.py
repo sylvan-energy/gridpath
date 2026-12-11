@@ -158,17 +158,21 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
     # Aggregate emissions by technology, period, and spinup_or_lookahead
     agg_sql = """
         INSERT INTO results_project_carbon_emissions_by_technology_period
-        (scenario_id, subproblem_id, stage_id, period, load_zone, technology, 
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone, technology,
         spinup_or_lookahead, carbon_emissions_tons)
         SELECT
-        scenario_id, subproblem_id, stage_id, period, load_zone, technology, 
+        scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone, technology,
         spinup_or_lookahead, SUM(carbon_emissions_tons * timepoint_weight
         * number_of_hours_in_timepoint ) AS carbon_emissions_tons 
         FROM results_project_timepoint
         WHERE scenario_id = ?
-        GROUP BY subproblem_id, stage_id, period, load_zone, technology, 
+        GROUP BY weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone, technology,
         spinup_or_lookahead
-        ORDER BY subproblem_id, stage_id, period, load_zone, technology, 
+        ORDER BY weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone, technology,
         spinup_or_lookahead;"""
     spin_on_database_lock(
         conn=db, cursor=c, sql=agg_sql, data=(scenario_id,), many=False

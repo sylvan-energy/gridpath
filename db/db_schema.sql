@@ -911,6 +911,32 @@ CREATE TABLE inputs_system_performance_standard_zones_carbon_credits_zones
             (performance_standard_zones_carbon_credits_zones_scenario_id)
 );
 
+-- Generic policy zone <--> carbon credit zone mapping: the credits the
+-- projects mapped to the policy zone purchase from the mapped credit zones
+-- reduce the policy's contributions
+DROP TABLE IF EXISTS subscenarios_system_policy_zones_carbon_credits_zones;
+CREATE TABLE subscenarios_system_policy_zones_carbon_credits_zones
+(
+    policy_zones_carbon_credits_zones_scenario_id INTEGER PRIMARY KEY
+        AUTOINCREMENT,
+    name                                          VARCHAR(32),
+    description                                   VARCHAR(128)
+);
+
+DROP TABLE IF EXISTS inputs_system_policy_zones_carbon_credits_zones;
+CREATE TABLE inputs_system_policy_zones_carbon_credits_zones
+(
+    policy_zones_carbon_credits_zones_scenario_id INTEGER,
+    policy_name                                   TEXT,
+    policy_zone                                   TEXT,
+    carbon_credits_zone                           VARCHAR(32),
+    PRIMARY KEY (policy_zones_carbon_credits_zones_scenario_id,
+                 policy_name, policy_zone, carbon_credits_zone),
+    FOREIGN KEY (policy_zones_carbon_credits_zones_scenario_id) REFERENCES
+        subscenarios_system_policy_zones_carbon_credits_zones
+            (policy_zones_carbon_credits_zones_scenario_id)
+);
+
 -- Carbon tax zone <--> carbon credit zone mapping
 DROP TABLE IF EXISTS subscenarios_system_carbon_tax_zones_carbon_credits_zones;
 CREATE TABLE subscenarios_system_carbon_tax_zones_carbon_credits_zones
@@ -981,6 +1007,12 @@ CREATE TABLE inputs_geography_policy_zones
     policy_zone                TEXT,
     allow_violation            INTEGER DEFAULT 0, -- constraint is hard by default
     violation_penalty_per_unit FLOAT   DEFAULT 0,
+    -- How emissions imported over transmission lines and purchased from
+    -- markets (the 'import_emissions' compliance type) count toward the
+    -- policy zone; see inputs_geography_carbon_cap_zones.import_emissions_basis.
+    -- NULL means 'gross'.
+    import_emissions_basis     VARCHAR(8) DEFAULT 'gross'
+        CHECK (import_emissions_basis IN ('gross', 'net_prd')),
     PRIMARY KEY (policy_zone_scenario_id, policy_name, policy_zone),
     FOREIGN KEY (policy_zone_scenario_id) REFERENCES
         subscenarios_geography_policy_zones (policy_zone_scenario_id)
@@ -2483,6 +2515,7 @@ CREATE TABLE inputs_project_operational_chars
     energy_budget_balancing_type                          VARCHAR(32),  -- balancing type of the horizons over which energy budgets (e.g. hydro) apply; default in model: balancing_type_project
     market                                                VARCHAR(32),  -- market whose price the marginal cost is compared to (gen_simple_strike_price)
     dispatch_at_equal_cost                                INTEGER,      -- generate when the marginal cost equals the market price (gen_simple_strike_price); default in model: 0
+    reserves_max_power_fraction                           FLOAT,        -- fraction of available capacity power plus upward reserves may reach (gen_hydro, gen_hydro_must_take); default: the horizon max_power_fraction
     PRIMARY KEY (project_operational_chars_scenario_id, project),
     FOREIGN KEY (project_operational_chars_scenario_id) REFERENCES
         subscenarios_project_operational_chars (project_operational_chars_scenario_id),
@@ -3636,40 +3669,56 @@ CREATE TABLE inputs_project_availability
     project                                               VARCHAR(64),
     availability_type                                     VARCHAR(32),
     default_exogenous_availability                        FLOAT,
-    exogenous_availability_independent_scenario_id        INTEGER,
+    exogenous_availability_outage_scenario_id        INTEGER,
     exogenous_availability_weather_scenario_id            INTEGER,
-    exogenous_availability_independent_bt_hrz_scenario_id INTEGER,
+    exogenous_availability_outage_bt_hrz_scenario_id INTEGER,
     exogenous_availability_weather_bt_hrz_scenario_id     INTEGER,
     exogenous_availability_monthly_scenario_id            INTEGER,
     endogenous_availability_scenario_id                   INTEGER,
     PRIMARY KEY (project_availability_scenario_id, project, availability_type)
 );
 
-DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_independent;
-CREATE TABLE subscenarios_project_availability_exogenous_independent
+DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_outage;
+CREATE TABLE subscenarios_project_availability_exogenous_outage
 (
     project                                        VARCHAR(64),
-    exogenous_availability_independent_scenario_id INTEGER,
+    exogenous_availability_outage_scenario_id INTEGER,
     name                                           VARCHAR(32),
     description                                    VARCHAR(128),
-    PRIMARY KEY (project, exogenous_availability_independent_scenario_id)
+    PRIMARY KEY (project, exogenous_availability_outage_scenario_id)
 );
 
-DROP TABLE IF EXISTS inputs_project_availability_exogenous_independent;
-CREATE TABLE inputs_project_availability_exogenous_independent
+DROP TABLE IF EXISTS inputs_project_availability_exogenous_outage;
+CREATE TABLE inputs_project_availability_exogenous_outage
 (
     project                                        VARCHAR(64),
-    exogenous_availability_independent_scenario_id INTEGER,
+    exogenous_availability_outage_scenario_id INTEGER,
+    -- 0 unless the project's data varies by the weather iteration (see the
+    -- _iterations table below)
+    weather_iteration                              INTEGER NOT NULL DEFAULT 0,
     availability_iteration                         INTEGER,
     stage_id                                       INTEGER,
     timepoint                                      INTEGER,
-    availability_derate_independent                FLOAT, -- for hybrids, this is the gen av
-    hyb_stor_cap_availability_derate_independent   FLOAT,
-    PRIMARY KEY (project, exogenous_availability_independent_scenario_id,
-                 availability_iteration, stage_id, timepoint),
-    FOREIGN KEY (project, exogenous_availability_independent_scenario_id)
-        REFERENCES subscenarios_project_availability_exogenous_independent
-            (project, exogenous_availability_independent_scenario_id)
+    availability_derate_outage                FLOAT, -- for hybrids, this is the gen av
+    hyb_stor_cap_availability_derate_outage   FLOAT,
+    PRIMARY KEY (project, exogenous_availability_outage_scenario_id,
+                 weather_iteration, availability_iteration, stage_id,
+                 timepoint),
+    FOREIGN KEY (project, exogenous_availability_outage_scenario_id)
+        REFERENCES subscenarios_project_availability_exogenous_outage
+            (project, exogenous_availability_outage_scenario_id)
+);
+
+-- Whether a project's outage derates vary by weather iteration (e.g.
+-- outages drawn against weather-dependent forced outage rates); a project
+-- without a row does not and its rows sit at weather_iteration 0
+DROP TABLE IF EXISTS inputs_project_availability_exogenous_outage_iterations;
+CREATE TABLE inputs_project_availability_exogenous_outage_iterations
+(
+    project                                        TEXT,
+    exogenous_availability_outage_scenario_id INTEGER,
+    varies_by_weather_iteration                    INTEGER,
+    PRIMARY KEY (project, exogenous_availability_outage_scenario_id)
 );
 
 DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_weather;
@@ -3699,32 +3748,32 @@ CREATE TABLE inputs_project_availability_exogenous_weather
 );
 
 
-DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_independent_bt_hrz;
-CREATE TABLE subscenarios_project_availability_exogenous_independent_bt_hrz
+DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_outage_bt_hrz;
+CREATE TABLE subscenarios_project_availability_exogenous_outage_bt_hrz
 (
     project                                               VARCHAR(64),
-    exogenous_availability_independent_bt_hrz_scenario_id INTEGER,
+    exogenous_availability_outage_bt_hrz_scenario_id INTEGER,
     name                                                  VARCHAR(32),
     description                                           VARCHAR(128),
-    PRIMARY KEY (project, exogenous_availability_independent_bt_hrz_scenario_id)
+    PRIMARY KEY (project, exogenous_availability_outage_bt_hrz_scenario_id)
 );
 
-DROP TABLE IF EXISTS inputs_project_availability_exogenous_independent_bt_hrz;
-CREATE TABLE inputs_project_availability_exogenous_independent_bt_hrz
+DROP TABLE IF EXISTS inputs_project_availability_exogenous_outage_bt_hrz;
+CREATE TABLE inputs_project_availability_exogenous_outage_bt_hrz
 (
     project                                               VARCHAR(64),
-    exogenous_availability_independent_bt_hrz_scenario_id INTEGER,
+    exogenous_availability_outage_bt_hrz_scenario_id INTEGER,
     availability_iteration                                INTEGER,
     stage_id                                              INTEGER,
     balancing_type_project                                TEXT,
     horizon                                               INTEGER,
-    availability_derate_independent_bt_hrz                FLOAT,
-    PRIMARY KEY (project, exogenous_availability_independent_bt_hrz_scenario_id,
+    availability_derate_outage_bt_hrz                FLOAT,
+    PRIMARY KEY (project, exogenous_availability_outage_bt_hrz_scenario_id,
                  availability_iteration, stage_id, balancing_type_project,
                  horizon),
-    FOREIGN KEY (project, exogenous_availability_independent_bt_hrz_scenario_id)
-        REFERENCES subscenarios_project_availability_exogenous_independent_bt_hrz
-            (project, exogenous_availability_independent_bt_hrz_scenario_id)
+    FOREIGN KEY (project, exogenous_availability_outage_bt_hrz_scenario_id)
+        REFERENCES subscenarios_project_availability_exogenous_outage_bt_hrz
+            (project, exogenous_availability_outage_bt_hrz_scenario_id)
 );
 
 DROP TABLE IF EXISTS subscenarios_project_availability_exogenous_weather_bt_hrz;
@@ -3848,7 +3897,8 @@ CREATE TABLE inputs_project_lf_reserves_up_bas
     project_lf_reserves_up_ba_scenario_id INTEGER,
     project                               VARCHAR(64),
     lf_reserves_up_ba                     VARCHAR(32),
-    PRIMARY KEY (project_lf_reserves_up_ba_scenario_id, project),
+    max_fraction_of_provision             FLOAT,
+    PRIMARY KEY (project_lf_reserves_up_ba_scenario_id, project, lf_reserves_up_ba),
     FOREIGN KEY (project_lf_reserves_up_ba_scenario_id)
         REFERENCES subscenarios_project_lf_reserves_up_bas
             (project_lf_reserves_up_ba_scenario_id)
@@ -3868,7 +3918,8 @@ CREATE TABLE inputs_project_lf_reserves_down_bas
     project_lf_reserves_down_ba_scenario_id INTEGER,
     project                                 VARCHAR(64),
     lf_reserves_down_ba                     VARCHAR(32),
-    PRIMARY KEY (project_lf_reserves_down_ba_scenario_id, project),
+    max_fraction_of_provision               FLOAT,
+    PRIMARY KEY (project_lf_reserves_down_ba_scenario_id, project, lf_reserves_down_ba),
     FOREIGN KEY (project_lf_reserves_down_ba_scenario_id)
         REFERENCES subscenarios_project_lf_reserves_down_bas
             (project_lf_reserves_down_ba_scenario_id)
@@ -3889,7 +3940,8 @@ CREATE TABLE inputs_project_regulation_up_bas
     project_regulation_up_ba_scenario_id INTEGER,
     project                              VARCHAR(64),
     regulation_up_ba                     VARCHAR(32),
-    PRIMARY KEY (project_regulation_up_ba_scenario_id, project),
+    max_fraction_of_provision            FLOAT,
+    PRIMARY KEY (project_regulation_up_ba_scenario_id, project, regulation_up_ba),
     FOREIGN KEY (project_regulation_up_ba_scenario_id)
         REFERENCES subscenarios_project_regulation_up_bas
             (project_regulation_up_ba_scenario_id)
@@ -3909,7 +3961,8 @@ CREATE TABLE inputs_project_regulation_down_bas
     project_regulation_down_ba_scenario_id INTEGER,
     project                                VARCHAR(64),
     regulation_down_ba                     VARCHAR(32),
-    PRIMARY KEY (project_regulation_down_ba_scenario_id, project),
+    max_fraction_of_provision              FLOAT,
+    PRIMARY KEY (project_regulation_down_ba_scenario_id, project, regulation_down_ba),
     FOREIGN KEY (project_regulation_down_ba_scenario_id)
         REFERENCES subscenarios_project_regulation_down_bas
             (project_regulation_down_ba_scenario_id)
@@ -3930,7 +3983,8 @@ CREATE TABLE inputs_project_frequency_response_bas
     project                                   VARCHAR(64),
     frequency_response_ba                     VARCHAR(32),
     contribute_to_partial                     INTEGER,
-    PRIMARY KEY (project_frequency_response_ba_scenario_id, project),
+    max_fraction_of_provision                 FLOAT,
+    PRIMARY KEY (project_frequency_response_ba_scenario_id, project, frequency_response_ba),
     FOREIGN KEY (project_frequency_response_ba_scenario_id)
         REFERENCES subscenarios_project_frequency_response_bas
             (project_frequency_response_ba_scenario_id)
@@ -3950,7 +4004,8 @@ CREATE TABLE inputs_project_spinning_reserves_bas
     project_spinning_reserves_ba_scenario_id INTEGER,
     project                                  VARCHAR(64),
     spinning_reserves_ba                     VARCHAR(32),
-    PRIMARY KEY (project_spinning_reserves_ba_scenario_id, project),
+    max_fraction_of_provision                FLOAT,
+    PRIMARY KEY (project_spinning_reserves_ba_scenario_id, project, spinning_reserves_ba),
     FOREIGN KEY (project_spinning_reserves_ba_scenario_id)
         REFERENCES subscenarios_project_spinning_reserves_bas
             (project_spinning_reserves_ba_scenario_id)
@@ -4941,10 +4996,10 @@ CREATE TABLE inputs_transmission_specified_capacity
     transmission_specified_capacity_scenario_id INTEGER,
     transmission_line                           VARCHAR(64),
     period                                      INTEGER,
-    min_mw                                      FLOAT,
-    max_mw                                      FLOAT,
+    min_mw                                      FLOAT, -- NULL = no flow limit in this direction
+    max_mw                                      FLOAT, -- NULL = no flow limit in this direction
     fixed_cost_per_mw_yr                        FLOAT, -- multiplied by the mean of the absolute
--- values of min and max flow
+-- values of min and max flow; requires both to be specified
     PRIMARY KEY (transmission_specified_capacity_scenario_id, transmission_line,
                  period),
     FOREIGN KEY (transmission_specified_capacity_scenario_id) REFERENCES
@@ -5403,11 +5458,29 @@ CREATE TABLE inputs_system_lf_reserves_up
 (
     lf_reserves_up_scenario_id INTEGER,
     lf_reserves_up_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration          INTEGER NOT NULL DEFAULT 0,
     stage_id                   INTEGER,
     timepoint                  INTEGER,
     lf_reserves_up_mw          FLOAT,
-    PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (lf_reserves_up_scenario_id) REFERENCES
+        subscenarios_system_lf_reserves_up (lf_reserves_up_scenario_id)
+);
+
+-- Whether a BA's by-timepoint lf_reserves_up requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_lf_reserves_up_iterations;
+CREATE TABLE inputs_system_lf_reserves_up_iterations
+(
+    lf_reserves_up_scenario_id INTEGER,
+    lf_reserves_up_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba),
     FOREIGN KEY (lf_reserves_up_scenario_id) REFERENCES
         subscenarios_system_lf_reserves_up (lf_reserves_up_scenario_id)
 );
@@ -5427,13 +5500,19 @@ CREATE TABLE inputs_system_lf_reserves_up_percent
     PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_lf_reserves_up_percent_lz_map;
 CREATE TABLE inputs_system_lf_reserves_up_percent_lz_map
 (
     lf_reserves_up_scenario_id INTEGER,
     lf_reserves_up_ba          VARCHAR(32),
     load_zone                  VARCHAR(32),
-    PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba, load_zone)
+    load_component             TEXT,
+    PRIMARY KEY (lf_reserves_up_scenario_id, lf_reserves_up_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5469,11 +5548,29 @@ CREATE TABLE inputs_system_lf_reserves_down
 (
     lf_reserves_down_scenario_id INTEGER,
     lf_reserves_down_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration            INTEGER NOT NULL DEFAULT 0,
     stage_id                     INTEGER,
     timepoint                    INTEGER,
     lf_reserves_down_mw          FLOAT,
-    PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (lf_reserves_down_scenario_id) REFERENCES
+        subscenarios_system_lf_reserves_down (lf_reserves_down_scenario_id)
+);
+
+-- Whether a BA's by-timepoint lf_reserves_down requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_lf_reserves_down_iterations;
+CREATE TABLE inputs_system_lf_reserves_down_iterations
+(
+    lf_reserves_down_scenario_id INTEGER,
+    lf_reserves_down_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba),
     FOREIGN KEY (lf_reserves_down_scenario_id) REFERENCES
         subscenarios_system_lf_reserves_down (lf_reserves_down_scenario_id)
 );
@@ -5492,13 +5589,19 @@ CREATE TABLE inputs_system_lf_reserves_down_percent
     PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_lf_reserves_down_percent_lz_map;
 CREATE TABLE inputs_system_lf_reserves_down_percent_lz_map
 (
     lf_reserves_down_scenario_id INTEGER,
     lf_reserves_down_ba          VARCHAR(32),
     load_zone                    VARCHAR(32),
-    PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba, load_zone)
+    load_component               TEXT,
+    PRIMARY KEY (lf_reserves_down_scenario_id, lf_reserves_down_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5534,11 +5637,29 @@ CREATE TABLE inputs_system_regulation_up
 (
     regulation_up_scenario_id INTEGER,
     regulation_up_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration         INTEGER NOT NULL DEFAULT 0,
     stage_id                  INTEGER,
     timepoint                 INTEGER,
     regulation_up_mw          FLOAT,
-    PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (regulation_up_scenario_id) REFERENCES
+        subscenarios_system_regulation_up (regulation_up_scenario_id)
+);
+
+-- Whether a BA's by-timepoint regulation_up requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_regulation_up_iterations;
+CREATE TABLE inputs_system_regulation_up_iterations
+(
+    regulation_up_scenario_id INTEGER,
+    regulation_up_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba),
     FOREIGN KEY (regulation_up_scenario_id) REFERENCES
         subscenarios_system_regulation_up (regulation_up_scenario_id)
 );
@@ -5557,13 +5678,19 @@ CREATE TABLE inputs_system_regulation_down_percent
     PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_regulation_down_percent_lz_map;
 CREATE TABLE inputs_system_regulation_down_percent_lz_map
 (
     regulation_down_scenario_id INTEGER,
     regulation_down_ba          VARCHAR(32),
     load_zone                   VARCHAR(32),
-    PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba, load_zone)
+    load_component              TEXT,
+    PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5599,11 +5726,29 @@ CREATE TABLE inputs_system_regulation_down
 (
     regulation_down_scenario_id INTEGER,
     regulation_down_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration           INTEGER NOT NULL DEFAULT 0,
     stage_id                    INTEGER,
     timepoint                   INTEGER,
     regulation_down_mw          FLOAT,
-    PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (regulation_down_scenario_id) REFERENCES
+        subscenarios_system_regulation_down (regulation_down_scenario_id)
+);
+
+-- Whether a BA's by-timepoint regulation_down requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_regulation_down_iterations;
+CREATE TABLE inputs_system_regulation_down_iterations
+(
+    regulation_down_scenario_id INTEGER,
+    regulation_down_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (regulation_down_scenario_id, regulation_down_ba),
     FOREIGN KEY (regulation_down_scenario_id) REFERENCES
         subscenarios_system_regulation_down (regulation_down_scenario_id)
 );
@@ -5622,13 +5767,19 @@ CREATE TABLE inputs_system_regulation_up_percent
     PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_regulation_up_percent_lz_map;
 CREATE TABLE inputs_system_regulation_up_percent_lz_map
 (
     regulation_up_scenario_id INTEGER,
     regulation_up_ba          VARCHAR(32),
     load_zone                 VARCHAR(32),
-    PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba, load_zone)
+    load_component            TEXT,
+    PRIMARY KEY (regulation_up_scenario_id, regulation_up_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5664,13 +5815,30 @@ CREATE TABLE inputs_system_frequency_response
 (
     frequency_response_scenario_id INTEGER,
     frequency_response_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration              INTEGER NOT NULL DEFAULT 0,
     stage_id                       INTEGER,
     timepoint                      INTEGER,
     frequency_response_mw          FLOAT,
     frequency_response_partial_mw  FLOAT,
     PRIMARY KEY (frequency_response_scenario_id, frequency_response_ba,
-                 stage_id,
-                 timepoint),
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (frequency_response_scenario_id) REFERENCES
+        subscenarios_system_frequency_response (frequency_response_scenario_id)
+);
+
+-- Whether a BA's by-timepoint frequency_response requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_frequency_response_iterations;
+CREATE TABLE inputs_system_frequency_response_iterations
+(
+    frequency_response_scenario_id INTEGER,
+    frequency_response_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (frequency_response_scenario_id, frequency_response_ba),
     FOREIGN KEY (frequency_response_scenario_id) REFERENCES
         subscenarios_system_frequency_response (frequency_response_scenario_id)
 );
@@ -5690,14 +5858,19 @@ CREATE TABLE inputs_system_frequency_response_percent
                  stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_frequency_response_percent_lz_map;
 CREATE TABLE inputs_system_frequency_response_percent_lz_map
 (
     frequency_response_scenario_id INTEGER,
     frequency_response_ba          VARCHAR(32),
     load_zone                      VARCHAR(32),
-    PRIMARY KEY (frequency_response_scenario_id, frequency_response_ba,
-                 load_zone)
+    load_component                 TEXT,
+    PRIMARY KEY (frequency_response_scenario_id, frequency_response_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5733,11 +5906,29 @@ CREATE TABLE inputs_system_spinning_reserves
 (
     spinning_reserves_scenario_id INTEGER,
     spinning_reserves_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration             INTEGER NOT NULL DEFAULT 0,
     stage_id                      INTEGER,
     timepoint                     INTEGER,
     spinning_reserves_mw          FLOAT,
-    PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (spinning_reserves_scenario_id) REFERENCES
+        subscenarios_system_spinning_reserves (spinning_reserves_scenario_id)
+);
+
+-- Whether a BA's by-timepoint spinning_reserves requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_spinning_reserves_iterations;
+CREATE TABLE inputs_system_spinning_reserves_iterations
+(
+    spinning_reserves_scenario_id INTEGER,
+    spinning_reserves_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba),
     FOREIGN KEY (spinning_reserves_scenario_id) REFERENCES
         subscenarios_system_spinning_reserves (spinning_reserves_scenario_id)
 );
@@ -5756,13 +5947,19 @@ CREATE TABLE inputs_system_spinning_reserves_percent
     PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_spinning_reserves_percent_lz_map;
 CREATE TABLE inputs_system_spinning_reserves_percent_lz_map
 (
     spinning_reserves_scenario_id INTEGER,
     spinning_reserves_ba          VARCHAR(32),
     load_zone                     VARCHAR(32),
-    PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba, load_zone)
+    load_component                TEXT,
+    PRIMARY KEY (spinning_reserves_scenario_id, spinning_reserves_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -5799,11 +5996,29 @@ CREATE TABLE inputs_system_inertia_reserves
 (
     inertia_reserves_scenario_id INTEGER,
     inertia_reserves_ba          VARCHAR(32),
+    -- 0 unless the BA's requirement varies by the weather iteration (see
+    -- the _iterations table below)
+    weather_iteration            INTEGER NOT NULL DEFAULT 0,
     stage_id                     INTEGER,
     timepoint                    INTEGER,
     inertia_reserves_mws         FLOAT,
-    PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba, stage_id,
-                 timepoint),
+    PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba,
+                 weather_iteration, stage_id, timepoint),
+    FOREIGN KEY (inertia_reserves_scenario_id) REFERENCES
+        subscenarios_system_inertia_reserves (inertia_reserves_scenario_id)
+);
+
+-- Whether a BA's by-timepoint inertia_reserves requirement varies by weather
+-- iteration (e.g. a requirement computed from each weather draw's load and
+-- renewable output); a BA without a row does not and its rows sit at
+-- weather_iteration 0
+DROP TABLE IF EXISTS inputs_system_inertia_reserves_iterations;
+CREATE TABLE inputs_system_inertia_reserves_iterations
+(
+    inertia_reserves_scenario_id INTEGER,
+    inertia_reserves_ba          VARCHAR(32),
+    varies_by_weather_iteration INTEGER,
+    PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba),
     FOREIGN KEY (inertia_reserves_scenario_id) REFERENCES
         subscenarios_system_inertia_reserves (inertia_reserves_scenario_id)
 );
@@ -5822,13 +6037,19 @@ CREATE TABLE inputs_system_inertia_reserves_percent
     PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba, stage_id)
 );
 
+-- Leave load_component empty to include the load zone's whole load (net of
+-- load modifiers); fill it to include only that load component's load: its
+-- static load adjusted for distribution losses, net of the
+-- load_component_modifier and load_component_shift load modifiers linked to it
 DROP TABLE IF EXISTS inputs_system_inertia_reserves_percent_lz_map;
 CREATE TABLE inputs_system_inertia_reserves_percent_lz_map
 (
     inertia_reserves_scenario_id INTEGER,
     inertia_reserves_ba          VARCHAR(32),
     load_zone                    VARCHAR(32),
-    PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba, load_zone)
+    load_component               TEXT,
+    PRIMARY KEY (inertia_reserves_scenario_id, inertia_reserves_ba, load_zone,
+                 load_component)
 );
 
 -- Projects can also contribute to the requirement, specified as percent of their
@@ -6152,6 +6373,16 @@ CREATE TABLE inputs_system_policy_requirements
     horizon                         INTEGER,
     policy_requirement              FLOAT,
     policy_requirement_f_load_coeff FLOAT,
+    -- Whether the requirement is a floor ('min': contributions must be at
+    -- least the requirement) or a ceiling ('max': contributions may not
+    -- exceed it). NULL means 'min'.
+    policy_requirement_sense        VARCHAR(3) DEFAULT 'min'
+        CHECK (policy_requirement_sense IN ('min', 'max')),
+    -- The requirement per unit of the requirement's base, i.e. the output or
+    -- capacity of the projects in
+    -- inputs_system_policy_requirements_base_projects, e.g. an emissions
+    -- intensity per MWh of those projects' output
+    policy_requirement_f_base_coeff FLOAT,
     PRIMARY KEY (policy_requirement_scenario_id, policy_name, policy_zone,
                  subproblem_id, stage_id, balancing_type_horizon, horizon)
 );
@@ -6183,6 +6414,52 @@ CREATE TABLE inputs_system_policy_requirements_load_zone_map
     load_zone                      TEXT,
     PRIMARY KEY (policy_requirement_scenario_id, policy_name, policy_zone,
                  load_zone)
+);
+
+-- If the policy requirement is specified as a function of a base (via
+-- policy_requirement_f_base_coeff), we need to also specify the base: the
+-- projects whose output (energy over the requirement horizon) or capacity
+-- (in the horizon's period) the requirement scales with, e.g. the
+-- generation an emissions intensity standard applies to. Which projects
+-- drive the requirement is part of the requirement's definition and is
+-- independent of which projects count toward meeting it
+-- (inputs_project_policy_zones); a project may do either or both. Each
+-- project's base quantity is weighted by base_multiplier (NULL = 1).
+DROP TABLE IF EXISTS inputs_system_policy_requirements_base_projects;
+CREATE TABLE inputs_system_policy_requirements_base_projects
+(
+    policy_requirement_scenario_id INTEGER,
+    policy_name                    TEXT,
+    policy_zone                    TEXT,
+    project                        VARCHAR(64),
+    base_type                      VARCHAR(8) NOT NULL
+        CHECK (base_type IN ('output', 'capacity')),
+    base_multiplier                FLOAT,
+    PRIMARY KEY (policy_requirement_scenario_id, policy_name, policy_zone,
+                 project, base_type)
+);
+
+-- Market transactions in the requirement's base: the energy a (load zone,
+-- market) pair buys net (net_purchases, negative when selling), buys
+-- (purchases) or sells (sales) over the requirement horizon, weighted by
+-- base_multiplier (NULL = 1). The gross types (purchases, sales) require the
+-- pair to count its import emissions toward the same policy zone
+-- (inputs_market_policy_zones, import_emissions compliance type) in a zone
+-- with the gross import-emissions basis, at an import intensity of at least
+-- the base coefficient times the pair's purchases and sales multipliers.
+DROP TABLE IF EXISTS inputs_system_policy_requirements_base_markets;
+CREATE TABLE inputs_system_policy_requirements_base_markets
+(
+    policy_requirement_scenario_id INTEGER,
+    policy_name                    TEXT,
+    policy_zone                    TEXT,
+    load_zone                      VARCHAR(32),
+    market                         VARCHAR(32),
+    base_type                      VARCHAR(16) NOT NULL
+        CHECK (base_type IN ('net_purchases', 'purchases', 'sales')),
+    base_multiplier                FLOAT,
+    PRIMARY KEY (policy_requirement_scenario_id, policy_name, policy_zone,
+                 load_zone, market, base_type)
 );
 
 -- Project, policy, zones
@@ -6234,11 +6511,98 @@ CREATE TABLE inputs_transmission_policy_zones
     policy_name                          TEXT,
     policy_zone                          TEXT,
     compliance_type                      TEXT,
+    -- The 'import_emissions' compliance type's parameters (see
+    -- inputs_transmission_carbon_cap_zones); NULL for other types
+    import_direction                     VARCHAR(8),
+    tmp_import_emissions_scenario_id     INTEGER,
+    tx_co2_intensity_tons_per_mwh        FLOAT,
+    tx_export_co2_intensity_tons_per_mwh FLOAT,
     PRIMARY KEY (transmission_policy_zone_scenario_id, transmission_line,
                  policy_name, policy_zone),
     FOREIGN KEY (transmission_policy_zone_scenario_id) REFERENCES
         subscenarios_transmission_policy_zones
             (transmission_policy_zone_scenario_id)
+);
+
+-- Timepoint-varying import/export intensity adders of lines mapped to
+-- policies with the 'import_emissions' compliance type
+DROP TABLE IF EXISTS subscenarios_transmission_policy_timepoint_emissions;
+CREATE TABLE subscenarios_transmission_policy_timepoint_emissions
+(
+    transmission_line                VARCHAR(64),
+    tmp_import_emissions_scenario_id INTEGER,
+    name                             VARCHAR(32),
+    description                      VARCHAR(128),
+    PRIMARY KEY (transmission_line, tmp_import_emissions_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_transmission_policy_timepoint_emissions;
+CREATE TABLE inputs_transmission_policy_timepoint_emissions
+(
+    transmission_line                           VARCHAR(64),
+    tmp_import_emissions_scenario_id            INTEGER,
+    timepoint                                   INTEGER,
+    tx_co2_intensity_tons_per_mwh_hourly        FLOAT,
+    tx_export_co2_intensity_tons_per_mwh_hourly FLOAT,
+    PRIMARY KEY (transmission_line, tmp_import_emissions_scenario_id,
+                 timepoint),
+    FOREIGN KEY (transmission_line, tmp_import_emissions_scenario_id) REFERENCES
+        subscenarios_transmission_policy_timepoint_emissions
+            (transmission_line, tmp_import_emissions_scenario_id)
+);
+
+-- Markets, policy, zones
+-- Which (load zone, market) pairs count toward which policies and zones;
+-- the only compliance type is 'import_emissions' (see
+-- inputs_market_carbon_cap_zones for the parameters)
+DROP TABLE IF EXISTS subscenarios_market_policy_zones;
+CREATE TABLE subscenarios_market_policy_zones
+(
+    market_policy_zone_scenario_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                           VARCHAR(32),
+    description                    VARCHAR(128)
+);
+
+DROP TABLE IF EXISTS inputs_market_policy_zones;
+CREATE TABLE inputs_market_policy_zones
+(
+    market_policy_zone_scenario_id    INTEGER,
+    load_zone                         VARCHAR(32),
+    market                            VARCHAR(32),
+    policy_name                       TEXT,
+    policy_zone                       TEXT,
+    compliance_type                   TEXT,
+    tmp_import_emissions_scenario_id  INTEGER, -- determines timepoint emissions scenario
+    co2_intensity_tons_per_mwh        FLOAT,
+    export_co2_intensity_tons_per_mwh FLOAT,
+    PRIMARY KEY (market_policy_zone_scenario_id, load_zone, market,
+                 policy_name, policy_zone),
+    FOREIGN KEY (market_policy_zone_scenario_id) REFERENCES
+        subscenarios_market_policy_zones (market_policy_zone_scenario_id)
+);
+
+DROP TABLE IF EXISTS subscenarios_market_policy_timepoint_emissions;
+CREATE TABLE subscenarios_market_policy_timepoint_emissions
+(
+    market                           VARCHAR(32),
+    tmp_import_emissions_scenario_id INTEGER,
+    name                             VARCHAR(32),
+    description                      VARCHAR(128),
+    PRIMARY KEY (market, tmp_import_emissions_scenario_id)
+);
+
+DROP TABLE IF EXISTS inputs_market_policy_timepoint_emissions;
+CREATE TABLE inputs_market_policy_timepoint_emissions
+(
+    market                                   VARCHAR(32),
+    tmp_import_emissions_scenario_id         INTEGER,
+    timepoint                                INTEGER,
+    co2_intensity_tons_per_mwh_hourly        FLOAT,
+    export_co2_intensity_tons_per_mwh_hourly FLOAT,
+    PRIMARY KEY (market, tmp_import_emissions_scenario_id, timepoint),
+    FOREIGN KEY (market, tmp_import_emissions_scenario_id) REFERENCES
+        subscenarios_market_policy_timepoint_emissions
+            (market, tmp_import_emissions_scenario_id)
 );
 
 DROP TABLE IF EXISTS subscenarios_project_policy_exceedance_values;
@@ -6475,6 +6839,7 @@ CREATE TABLE scenarios
     carbon_credits_zone_scenario_id                             INTEGER,
     carbon_cap_zones_carbon_credits_zones_scenario_id           INTEGER,
     performance_standard_zones_carbon_credits_zones_scenario_id INTEGER,
+    policy_zones_carbon_credits_zones_scenario_id               INTEGER,
     carbon_tax_zones_carbon_credits_zones_scenario_id           INTEGER,
     carbon_credits_params_scenario_id                           INTEGER,
     fuel_burn_limit_ba_scenario_id                              INTEGER,
@@ -6512,6 +6877,7 @@ CREATE TABLE scenarios
     fuel_fuel_burn_limit_ba_scenario_id                         INTEGER,
     project_policy_zone_scenario_id                             INTEGER,
     transmission_policy_zone_scenario_id                        INTEGER,
+    market_policy_zone_scenario_id                              INTEGER,
     project_prm_zone_scenario_id                                INTEGER,
     prm_capacity_transfer_scenario_id                           INTEGER,
     prm_capacity_transfer_params_scenario_id                    INTEGER,
@@ -6628,6 +6994,9 @@ CREATE TABLE scenarios
     FOREIGN KEY (performance_standard_zones_carbon_credits_zones_scenario_id) REFERENCES
         subscenarios_system_performance_standard_zones_carbon_credits_zones
             (performance_standard_zones_carbon_credits_zones_scenario_id),
+    FOREIGN KEY (policy_zones_carbon_credits_zones_scenario_id) REFERENCES
+        subscenarios_system_policy_zones_carbon_credits_zones
+            (policy_zones_carbon_credits_zones_scenario_id),
     FOREIGN KEY (carbon_tax_zones_carbon_credits_zones_scenario_id) REFERENCES
         subscenarios_system_carbon_tax_zones_carbon_credits_zones
             (carbon_tax_zones_carbon_credits_zones_scenario_id),
@@ -6729,6 +7098,8 @@ CREATE TABLE scenarios
     FOREIGN KEY (transmission_policy_zone_scenario_id) REFERENCES
         subscenarios_transmission_policy_zones
             (transmission_policy_zone_scenario_id),
+    FOREIGN KEY (market_policy_zone_scenario_id) REFERENCES
+        subscenarios_market_policy_zones (market_policy_zone_scenario_id),
     FOREIGN KEY (project_prm_zone_scenario_id) REFERENCES
         subscenarios_project_prm_zones (project_prm_zone_scenario_id),
     FOREIGN KEY (transmission_prm_zone_scenario_id) REFERENCES
@@ -7138,6 +7509,7 @@ CREATE TABLE results_project_timepoint
     starting_energy_mwh                             FLOAT,
     charge_mw                                       FLOAT,
     discharge_mw                                    FLOAT,
+    starting_energy_last_repeat_mwh                 FLOAT,
     static_load_mw                                  FLOAT,
     flex_load_mw                                    FLOAT,
     hyb_storage_charge_mw                           FLOAT,
@@ -7184,6 +7556,31 @@ CREATE TABLE results_project_timepoint
     stop_unavailability                             FLOAT,
     PRIMARY KEY (scenario_id, project, weather_iteration, hydro_iteration,
                  availability_iteration, subproblem_id, stage_id, timepoint)
+);
+
+-- Per-BA allocation of the reserve provision of projects mapped to several
+-- balancing areas of a reserve type (projects in a single BA contribute their
+-- total provision, in results_project_timepoint, to that BA directly)
+DROP TABLE IF EXISTS results_project_reserve_provision_by_ba;
+CREATE TABLE results_project_reserve_provision_by_ba
+(
+    scenario_id            INTEGER,
+    weather_iteration      INTEGER,
+    hydro_iteration        INTEGER,
+    availability_iteration INTEGER,
+    subproblem_id          INTEGER,
+    stage_id               INTEGER,
+    reserve_type           VARCHAR(32),
+    project                VARCHAR(64),
+    timepoint              INTEGER,
+    balancing_area         VARCHAR(32),
+    reserve_provision_mw   FLOAT,
+    max_fraction_of_provision FLOAT,
+    max_fraction_dual      FLOAT,
+    max_fraction_marginal_price_per_mw FLOAT,
+    PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
+                 availability_iteration, subproblem_id, stage_id, reserve_type,
+                 project, timepoint, balancing_area)
 );
 
 
@@ -7555,7 +7952,8 @@ CREATE TABLE results_project_costs_capacity_agg
     fraction_of_hours_in_subproblem FLOAT,
     capacity_cost                   FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 -- Operational Costs - Aggregated
@@ -7577,7 +7975,8 @@ CREATE TABLE results_project_costs_operations_agg
     startup_cost           FLOAT,
     shutdown_cost          FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 DROP TABLE IF EXISTS results_project_fuel_burn;
@@ -7738,7 +8137,8 @@ CREATE TABLE results_transmission_costs_capacity_agg
     fraction_of_hours_in_subproblem FLOAT,
     capacity_cost                   FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 DROP TABLE IF EXISTS results_transmission_timepoint;
@@ -7810,7 +8210,8 @@ CREATE TABLE results_transmission_hurdle_costs_agg
     spinup_or_lookahead    INTEGER,
     tx_hurdle_cost         FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 -- Transmission Costs - Aggregated
 DROP TABLE IF EXISTS results_transmission_hurdle_costs_by_timepoint_agg;
@@ -7827,7 +8228,8 @@ CREATE TABLE results_transmission_hurdle_costs_by_timepoint_agg
     spinup_or_lookahead         INTEGER,
     tx_hurdle_cost_by_timepoint FLOAT,
     PRIMARY KEY (scenario_id, load_zone, timepoint, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 
@@ -8864,13 +9266,144 @@ CREATE TABLE results_system_policy_requirements
     policy_requirement                        FLOAT,
     pre_load_modifier_load_in_hrz             FLOAT,
     post_load_modifier_load_in_hrz            FLOAT,
+    policy_requirement_base_in_hrz            FLOAT,
     policy_requirement_calculated_in_horizon  FLOAT,
+    policy_requirement_sense                  TEXT,
     policy_requirement_shortage               FLOAT,
+    policy_requirement_overage                FLOAT,
     dual                                      FLOAT,
     policy_requirement_marginal_cost_per_unit FLOAT,
+    -- Import emissions counted toward the policy ('import_emissions'
+    -- compliance type on transmission lines and markets)
+    import_emissions_basis                    TEXT,
+    import_emissions                          FLOAT,
+    import_emissions_degen                    FLOAT,
+    export_credits                            FLOAT,
+    market_import_emissions                   FLOAT,
+    market_import_emissions_degen             FLOAT,
+    market_export_credits                     FLOAT,
+    total_import_emissions                    FLOAT,
+    total_import_emissions_degen              FLOAT,
+    -- Carbon credits purchased by the mapped projects, which reduce the
+    -- policy's contributions
+    carbon_credits                            FLOAT,
     PRIMARY KEY (scenario_id, policy_name, policy_zone, weather_iteration,
                  hydro_iteration, availability_iteration, subproblem_id,
                  stage_id, balancing_type_horizon, horizon)
+);
+
+-- The base projects' quantities in each requirement horizon (energy in MWh
+-- for the output base, capacity in MW for the capacity base), before and
+-- after the project's multiplier
+DROP TABLE IF EXISTS results_project_policy_requirement_base;
+CREATE TABLE results_project_policy_requirement_base
+(
+    scenario_id            INTEGER,
+    weather_iteration      INTEGER,
+    hydro_iteration        INTEGER,
+    availability_iteration INTEGER,
+    subproblem_id          INTEGER,
+    stage_id               INTEGER,
+    policy_name            TEXT,
+    policy_zone            TEXT,
+    balancing_type_horizon VARCHAR(64),
+    horizon                INTEGER,
+    project                VARCHAR(64),
+    base_type              TEXT,
+    base_multiplier        FLOAT,
+    base_in_hrz            FLOAT,
+    weighted_base_in_hrz   FLOAT,
+    PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
+                 availability_iteration, subproblem_id, stage_id,
+                 policy_name, policy_zone, balancing_type_horizon, horizon,
+                 project, base_type)
+);
+
+-- The base markets' quantities in each requirement horizon in MWh, as the
+-- model counted them and recomputed from the solved net position (_degen),
+-- before and after the pair's multiplier
+DROP TABLE IF EXISTS results_market_policy_requirement_base;
+CREATE TABLE results_market_policy_requirement_base
+(
+    scenario_id            INTEGER,
+    weather_iteration      INTEGER,
+    hydro_iteration        INTEGER,
+    availability_iteration INTEGER,
+    subproblem_id          INTEGER,
+    stage_id               INTEGER,
+    policy_name            TEXT,
+    policy_zone            TEXT,
+    balancing_type_horizon VARCHAR(64),
+    horizon                INTEGER,
+    load_zone              VARCHAR(32),
+    market                 VARCHAR(32),
+    base_type              TEXT,
+    base_multiplier        FLOAT,
+    base_in_hrz            FLOAT,
+    base_in_hrz_degen      FLOAT,
+    weighted_base_in_hrz   FLOAT,
+    PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
+                 availability_iteration, subproblem_id, stage_id,
+                 policy_name, policy_zone, balancing_type_horizon, horizon,
+                 load_zone, market, base_type)
+);
+
+DROP TABLE IF EXISTS results_transmission_policy_imports;
+CREATE TABLE results_transmission_policy_imports
+(
+    scenario_id                              INTEGER,
+    weather_iteration                        INTEGER,
+    hydro_iteration                          INTEGER,
+    availability_iteration                   INTEGER,
+    subproblem_id                            INTEGER,
+    stage_id                                 INTEGER,
+    transmission_line                        VARCHAR(64),
+    policy_name                              TEXT,
+    policy_zone                              TEXT,
+    timepoint                                INTEGER,
+    period                                   INTEGER,
+    timepoint_weight                         FLOAT,
+    number_of_hours_in_timepoint             FLOAT,
+    import_direction                         VARCHAR(8),
+    import_co2_intensity_tons_per_mwh        FLOAT,
+    export_co2_intensity_tons_per_mwh        FLOAT,
+    import_mw                                FLOAT,
+    export_mw                                FLOAT,
+    import_emissions_tons                    FLOAT,
+    import_emissions_tons_degen              FLOAT,
+    export_credits_tons                      FLOAT,
+    PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
+                 availability_iteration, subproblem_id, stage_id,
+                 transmission_line, policy_name, policy_zone, timepoint)
+);
+
+DROP TABLE IF EXISTS results_system_market_policy_imports;
+CREATE TABLE results_system_market_policy_imports
+(
+    scenario_id                              INTEGER,
+    weather_iteration                        INTEGER,
+    hydro_iteration                          INTEGER,
+    availability_iteration                   INTEGER,
+    subproblem_id                            INTEGER,
+    stage_id                                 INTEGER,
+    load_zone                                VARCHAR(32),
+    market                                   VARCHAR(32),
+    policy_name                              TEXT,
+    policy_zone                              TEXT,
+    timepoint                                INTEGER,
+    period                                   INTEGER,
+    timepoint_weight                         FLOAT,
+    number_of_hours_in_timepoint             FLOAT,
+    import_co2_intensity_tons_per_mwh        FLOAT,
+    export_co2_intensity_tons_per_mwh        FLOAT,
+    purchase_mw                              FLOAT,
+    sale_mw                                  FLOAT,
+    import_emissions_tons                    FLOAT,
+    import_emissions_tons_degen              FLOAT,
+    export_credits_tons                      FLOAT,
+    PRIMARY KEY (scenario_id, weather_iteration, hydro_iteration,
+                 availability_iteration, subproblem_id, stage_id,
+                 load_zone, market, policy_name, policy_zone, timepoint)
 );
 
 
@@ -9342,6 +9875,10 @@ SELECT scenario_id,
         WHERE performance_standard_zones_carbon_credits_zones_scenario_id =
               scenarios.performance_standard_zones_carbon_credits_zones_scenario_id) AS performance_standard_zones_carbon_credits_zones,
        (SELECT name
+        FROM subscenarios_system_policy_zones_carbon_credits_zones
+        WHERE policy_zones_carbon_credits_zones_scenario_id =
+              scenarios.policy_zones_carbon_credits_zones_scenario_id)               AS policy_zones_carbon_credits_zones,
+       (SELECT name
         FROM subscenarios_system_carbon_tax_zones_carbon_credits_zones
         WHERE carbon_tax_zones_carbon_credits_zones_scenario_id =
               scenarios.carbon_tax_zones_carbon_credits_zones_scenario_id)           AS carbon_tax_zones_carbon_credits_zones,
@@ -9488,6 +10025,10 @@ SELECT scenario_id,
         FROM subscenarios_transmission_policy_zones
         WHERE transmission_policy_zone_scenario_id =
               scenarios.transmission_policy_zone_scenario_id)                        AS transmission_policy_zones,
+       (SELECT name
+        FROM subscenarios_market_policy_zones
+        WHERE market_policy_zone_scenario_id =
+              scenarios.market_policy_zone_scenario_id)                              AS market_policy_zones,
        (SELECT name
         FROM subscenarios_project_prm_zones
         WHERE project_prm_zone_scenario_id =
@@ -10092,6 +10633,9 @@ FROM (SELECT scenario_id,
 DROP VIEW IF EXISTS results_costs_by_period_load_zone;
 CREATE VIEW results_costs_by_period_load_zone AS
 SELECT a.scenario_id,
+       a.weather_iteration,
+       a.hydro_iteration,
+       a.availability_iteration,
        a.subproblem_id,
        a.stage_id,
        a.period,
@@ -10109,6 +10653,9 @@ FROM results_project_costs_capacity_agg AS a
          LEFT JOIN
      results_project_costs_operations_agg as b
      ON (a.scenario_id = b.scenario_id
+         AND a.weather_iteration = b.weather_iteration
+         AND a.hydro_iteration = b.hydro_iteration
+         AND a.availability_iteration = b.availability_iteration
          AND a.subproblem_id = b.subproblem_id
          AND a.stage_id = b.stage_id
          AND a.period = b.period
@@ -10122,12 +10669,18 @@ FROM results_project_costs_capacity_agg AS a
      (SELECT scenario_id,
              load_zone,
              period,
+             weather_iteration,
+             hydro_iteration,
+             availability_iteration,
              subproblem_id,
              stage_id,
              spinup_or_lookahead,
              capacity_cost AS tx_capacity_cost
       FROM results_transmission_costs_capacity_agg) AS c
      ON (a.scenario_id = c.scenario_id
+         AND a.weather_iteration = c.weather_iteration
+         AND a.hydro_iteration = c.hydro_iteration
+         AND a.availability_iteration = c.availability_iteration
          AND a.subproblem_id = c.subproblem_id
          AND a.stage_id = c.stage_id
          AND a.period = c.period
@@ -10139,6 +10692,9 @@ FROM results_project_costs_capacity_agg AS a
          LEFT JOIN
      results_transmission_hurdle_costs_agg as d
      ON (a.scenario_id = d.scenario_id
+         AND a.weather_iteration = d.weather_iteration
+         AND a.hydro_iteration = d.hydro_iteration
+         AND a.availability_iteration = d.availability_iteration
          AND a.subproblem_id = d.subproblem_id
          AND a.stage_id = d.stage_id
          AND a.period = d.period
@@ -10153,6 +10709,9 @@ FROM results_project_costs_capacity_agg AS a
 DROP VIEW IF EXISTS results_costs_by_period;
 CREATE VIEW results_costs_by_period AS
 SELECT a.scenario_id,
+       a.weather_iteration,
+       a.hydro_iteration,
+       a.availability_iteration,
        a.subproblem_id,
        a.stage_id,
        a.period,
@@ -10166,6 +10725,9 @@ SELECT a.scenario_id,
        tx_hurdle_cost,
        deliverable_capacity_cost
 FROM (SELECT scenario_id,
+             weather_iteration,
+             hydro_iteration,
+             availability_iteration,
              subproblem_id,
              stage_id,
              period,
@@ -10178,12 +10740,16 @@ FROM (SELECT scenario_id,
              SUM(tx_capacity_cost) AS tx_capacity_cost,
              SUM(tx_hurdle_cost)   AS tx_hurdle_cost
       FROM results_costs_by_period_load_zone
-      GROUP BY scenario_id, subproblem_id, stage_id, period,
+      GROUP BY scenario_id, weather_iteration, hydro_iteration,
+               availability_iteration, subproblem_id, stage_id, period,
                spinup_or_lookahead) AS a
 
          LEFT JOIN
      results_project_deliverability_groups_agg as b
      ON (a.scenario_id = b.scenario_id
+         AND a.weather_iteration = b.weather_iteration
+         AND a.hydro_iteration = b.hydro_iteration
+         AND a.availability_iteration = b.availability_iteration
          AND a.subproblem_id = b.subproblem_id
          AND a.stage_id = b.stage_id
          AND a.period = b.period

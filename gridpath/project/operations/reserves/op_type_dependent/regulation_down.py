@@ -28,6 +28,9 @@ import os.path
 from gridpath.auxiliary.auxiliary import cursor_to_df
 from gridpath.auxiliary.db_interface import directories_to_db_values
 from gridpath.auxiliary.validations import write_validation_to_database, validate_values
+from gridpath.project.operations.reserves.reserve_provision import (
+    project_bas_input_file_name,
+)
 from gridpath.project.operations.reserves.op_type_dependent.reserve_limits_by_op_type import (
     generic_add_model_components,
     generic_load_model_data,
@@ -115,7 +118,7 @@ def load_model_data(
         stage=stage,
         ramp_rate_limit_column_name=RESERVE_PROVISION_RAMP_RATE_LIMIT_COLUMN_NAME_IN_INPUT_FILE,
         reserve_provision_ramp_rate_limit_param=RESERVE_PROVISION_RAMP_RATE_LIMIT_PARAM_NAME,
-        ba_column_name="regulation_down_ba",
+        project_bas_input_file=project_bas_input_file_name("regulation_down"),
     )
 
 

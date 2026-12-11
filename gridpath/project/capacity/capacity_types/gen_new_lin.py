@@ -1,4 +1,5 @@
 # Copyright 2016-2023 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -26,6 +27,15 @@ optimization makes the decision to build new capacity, the total annualized
 cost is incurred in each period of the study (and multiplied by the number
 of years the period represents) for the duration of the project's financial
 lifetime.
+
+A project is in the model only in the periods in which a vintage of it would
+be operational, i.e. the periods on the vintage's future trajectory within
+its operational lifetime (the financial lifetime doesn't matter here). Its
+operational inputs (e.g. variable profiles, hydro budgets) are needed for
+those periods only: data for its other periods (e.g. a profile shared by
+scenarios with different vintages, or read through a timepoint map) is left
+out when the model inputs are written. This applies to all the new-build
+capacity types.
 """
 
 import csv
@@ -57,9 +67,9 @@ from gridpath.auxiliary.validations import (
 )
 from gridpath.common_functions import create_results_df
 from gridpath.project.capacity.capacity_types.common_methods import (
-    relevant_periods_by_project_vintage,
-    project_relevant_periods,
-    project_vintages_relevant_in_period,
+    add_vintage_period_sets,
+    new_build_vintage_rows_sql,
+    validate_vintage_lifetimes,
     read_results_file_generic,
     write_summary_results_generic,
     get_units,
@@ -126,10 +136,13 @@ def add_model_components(
         capacity. This annualized cost is incurred in each period of the study
         (and multiplied by the number of years the period represents) for
         the duration of the project's "financial" lifetime. It is up to the
-        user to ensure that the variousl lifetime and cost parameters are consistent
-        with one another and with the period length (projects are operational
-        and incur capital costs only if the operational and financial lifetimes last
-        through the end of a period respectively.
+        user to ensure that the annualized cost is consistent with the
+        financial lifetime. A vintage is operational, or incurs capital costs,
+        in a period only if its operational or financial lifetime
+        respectively lasts through the end of the period. Validation reports
+        a lifetime that covers no period (High severity) and one that ends
+        partway through a period, whose years are then not counted (Low
+        severity).
 
     |
 
@@ -260,24 +273,12 @@ def add_model_components(
     # Derived Sets
     ###########################################################################
 
-    m.OPR_PRDS_BY_GEN_NEW_LIN_VINTAGE = Set(
-        m.GEN_NEW_LIN_VNTS, initialize=operational_periods_by_generator_vintage
-    )
-
-    m.GEN_NEW_LIN_OPR_PRDS = Set(dimen=2, initialize=gen_new_lin_operational_periods)
-
-    m.GEN_NEW_LIN_VNTS_OPR_IN_PERIOD = Set(
-        m.PERIODS, dimen=2, initialize=gen_new_lin_vintages_operational_in_period
-    )
-
-    m.FIN_PRDS_BY_GEN_NEW_LIN_VINTAGE = Set(
-        m.GEN_NEW_LIN_VNTS, initialize=financial_periods_by_generator_vintage
-    )
-
-    m.GEN_NEW_LIN_FIN_PRDS = Set(dimen=2, initialize=gen_new_lin_financial_periods)
-
-    m.GEN_NEW_LIN_VNTS_FIN_IN_PERIOD = Set(
-        m.PERIODS, dimen=2, initialize=gen_new_lin_vintages_financial_in_period
+    add_vintage_period_sets(
+        m,
+        prefix="GEN_NEW_LIN",
+        operational_lifetime="gen_new_lin_operational_lifetime_yrs_by_vintage",
+        financial_lifetime="gen_new_lin_financial_lifetime_yrs_by_vintage",
+        in_period_suffix="PERIOD",
     )
 
     # Variables
@@ -305,60 +306,6 @@ def add_model_components(
     # PRJ_FIN_PRDS set
     getattr(d, capacity_type_financial_period_sets).append(
         "GEN_NEW_LIN_FIN_PRDS",
-    )
-
-
-# Set Rules
-###############################################################################
-
-
-def operational_periods_by_generator_vintage(mod, prj, v):
-    return relevant_periods_by_project_vintage(
-        future_trajectory_periods=getattr(mod, "PERIOD_FUTURE_TRAJECTORY")[v],
-        period_start_year=getattr(mod, "period_start_year"),
-        period_end_year=getattr(mod, "period_end_year"),
-        vintage=v,
-        lifetime_yrs=mod.gen_new_lin_operational_lifetime_yrs_by_vintage[prj, v],
-    )
-
-
-def gen_new_lin_operational_periods(mod):
-    return project_relevant_periods(
-        project_vintages_set=mod.GEN_NEW_LIN_VNTS,
-        relevant_periods_by_project_vintage_set=mod.OPR_PRDS_BY_GEN_NEW_LIN_VINTAGE,
-    )
-
-
-def gen_new_lin_vintages_operational_in_period(mod, p):
-    return project_vintages_relevant_in_period(
-        project_vintage_set=mod.GEN_NEW_LIN_VNTS,
-        relevant_periods_by_project_vintage_set=mod.OPR_PRDS_BY_GEN_NEW_LIN_VINTAGE,
-        period=p,
-    )
-
-
-def financial_periods_by_generator_vintage(mod, prj, v):
-    return relevant_periods_by_project_vintage(
-        future_trajectory_periods=getattr(mod, "PERIOD_FUTURE_TRAJECTORY")[v],
-        period_start_year=getattr(mod, "period_start_year"),
-        period_end_year=getattr(mod, "period_end_year"),
-        vintage=v,
-        lifetime_yrs=mod.gen_new_lin_financial_lifetime_yrs_by_vintage[prj, v],
-    )
-
-
-def gen_new_lin_financial_periods(mod):
-    return project_relevant_periods(
-        project_vintages_set=mod.GEN_NEW_LIN_VNTS,
-        relevant_periods_by_project_vintage_set=mod.FIN_PRDS_BY_GEN_NEW_LIN_VINTAGE,
-    )
-
-
-def gen_new_lin_vintages_financial_in_period(mod, p):
-    return project_vintages_relevant_in_period(
-        project_vintage_set=mod.GEN_NEW_LIN_VNTS,
-        relevant_periods_by_project_vintage_set=mod.FIN_PRDS_BY_GEN_NEW_LIN_VINTAGE,
-        period=p,
     )
 
 
@@ -558,26 +505,15 @@ def get_model_inputs_from_database(
     c = conn.cursor()
 
     new_gen_costs = c.execute(
-        """SELECT project, vintage, operational_lifetime_yrs, 
-        fixed_cost_per_mw_yr, financial_lifetime_yrs,
-        annualized_real_cost_per_mw_yr
-        FROM inputs_project_portfolios
-        CROSS JOIN
-        (SELECT period AS vintage
-        FROM inputs_temporal_periods
-        WHERE temporal_scenario_id = {temporal}) as relevant_vintages
-        INNER JOIN
-        (SELECT project, vintage, financial_lifetime_yrs, 
-        fixed_cost_per_mw_yr, operational_lifetime_yrs,
-        annualized_real_cost_per_mw_yr
-        FROM inputs_project_new_cost
-        WHERE project_new_cost_scenario_id = {new_cost}) as cost
-        USING (project, vintage)
-        WHERE project_portfolio_scenario_id = {portfolio}
-        AND capacity_type = 'gen_new_lin';""".format(
-            temporal=subscenarios.TEMPORAL_SCENARIO_ID,
-            new_cost=subscenarios.PROJECT_NEW_COST_SCENARIO_ID,
-            portfolio=subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID,
+        new_build_vintage_rows_sql(
+            subscenarios=subscenarios,
+            capacity_types=["gen_new_lin"],
+            columns=[
+                "operational_lifetime_yrs",
+                "fixed_cost_per_mw_yr",
+                "financial_lifetime_yrs",
+                "annualized_real_cost_per_mw_yr",
+            ],
         )
     )
 
@@ -748,4 +684,18 @@ def validate_inputs(
         errors=validate_idxs(
             actual_idxs=cost_projects, req_idxs=projects, idx_label="project", msg=msg
         ),
+    )
+
+    # Check the lifetimes against the period boundaries
+    validate_vintage_lifetimes(
+        conn=conn,
+        scenario_id=scenario_id,
+        subscenarios=subscenarios,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem=subproblem,
+        stage=stage,
+        gridpath_module=__name__,
+        capacity_type="gen_new_lin",
     )

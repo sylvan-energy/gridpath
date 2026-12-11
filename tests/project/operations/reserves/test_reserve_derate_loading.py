@@ -77,8 +77,12 @@ class TestReserveDerateLoading(unittest.TestCase):
         with open(projects_tab, "w", newline="") as f:
             csv.writer(f, delimiter="\t", lineterminator="\n").writerows(rows)
 
-        ba_idx = rows[0].index(module.BA_COLUMN_NAME_IN_INPUT_FILE)
-        reserve_projects = {row[0] for row in rows[1:] if row[ba_idx] != "."}
+        reserve_projects = {
+            row[0]
+            for row in read_tab(
+                os.path.join(tmp.name, "inputs", module.PROJECT_BAS_INPUT_FILE_NAME)
+            )[1:]
+        }
         self.assertTrue({row[0] for row in rows[1:]} - reserve_projects)
 
         m, data = add_components_and_load_data(

@@ -95,8 +95,12 @@ class TestReserveRampRateRoundTrip(unittest.TestCase):
         # Also give a limit to every project that does not provide the
         # reserve: the opchar table is shared across reserve setups, so
         # these values must be ignored rather than fail the param's index
-        ba_idx = rows[0].index(f"{reserve}_ba")
-        reserve_projects = {row[0] for row in rows[1:] if row[ba_idx] != "."}
+        reserve_projects = {
+            row[0]
+            for row in read_projects_tab(
+                os.path.join(tmp.name, "inputs", f"project_{reserve}_bas.tab")
+            )[1:]
+        }
         non_reserve_projects = set(db_values) - reserve_projects
         self.assertTrue(non_reserve_projects)
         for prj in non_reserve_projects:

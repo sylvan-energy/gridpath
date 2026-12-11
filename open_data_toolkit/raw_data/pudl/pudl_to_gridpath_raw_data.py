@@ -454,7 +454,7 @@ def warn_on_baa_coverage(
             WHERE report_date = '{eia860_report_date}'
             AND p.balancing_authority_code_eia IS NULL
             AND g.operational_status != 'retired'
-            """).fetchone()
+            """).fetchall()[0]
         if n_units:
             warnings_found["eia860_null_baa_generators"] = (
                 f"{n_units} non-retired units ({capacity_mw:,.0f} MW)"
@@ -482,7 +482,7 @@ def warn_on_baa_coverage(
             )
             WHERE balancing_authority_code_eia IS NULL
             AND operational_status != 'retired'
-            """).fetchone()
+            """).fetchall()[0]
         if n_units:
             warnings_found["eia860m_null_baa_generators"] = (
                 f"{n_units} non-retired units ({capacity_mw:,.0f} MW)"

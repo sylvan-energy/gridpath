@@ -19,6 +19,7 @@ import warnings
 import numpy as np
 import os.path
 import pandas as pd
+from pyomo.environ import Set
 
 from db.common_functions import spin_on_database_lock
 from gridpath.auxiliary.period_wildcards import (
@@ -33,8 +34,9 @@ from gridpath.auxiliary.validations import (
 from gridpath.project.common_functions import get_column_row_value
 
 # The capacity columns of inputs_project_specified_capacity; a row with all
-# of them NULL carries no capacity of any kind and is treated as if it were
-# absent, i.e. the project is not operational in that period
+# of them NULL carries no capacity of any kind and is a validation error (a
+# project is made absent in a period by omitting its row, never by blanking
+# it, so that a NULL has one meaning across the capacity tables)
 SPEC_CAPACITY_COLUMNS = [
     "specified_capacity_mw",
     "specified_energy_mwh",
@@ -46,7 +48,7 @@ SPEC_CAPACITY_COLUMNS = [
     "fuel_release_capacity_fuelunitperhour",
     "fuel_storage_capacity_fuelunit",
 ]
-SPEC_CAPACITY_PRESENT_SQL = "COALESCE({}) IS NOT NULL".format(
+SPEC_CAPACITY_BLANK_SQL = "COALESCE({}) IS NULL".format(
     ", ".join(SPEC_CAPACITY_COLUMNS)
 )
 
@@ -198,6 +200,440 @@ def project_vintages_relevant_in_period(
     return project_vintages
 
 
+# New-build projects common functions
+def add_vintage_period_sets(
+    m, prefix, operational_lifetime, financial_lifetime, in_period_suffix
+):
+    """
+    :param m: the Pyomo abstract model
+    :param prefix: the prefix of the capacity type's set names, e.g.
+        GEN_NEW_LIN; the project-vintages set is :code:`{prefix}_VNTS`
+    :param operational_lifetime: the name of the capacity type's operational
+        lifetime param, indexed by project-vintage
+    :param financial_lifetime: the name of the capacity type's financial
+        lifetime param, indexed by project-vintage
+    :param in_period_suffix: the suffix of the names of the period-indexed
+        sets of vintages (PERIOD or PRD)
+
+    Add the derived operational and financial period sets of a new-build
+    capacity type: by project-vintage (:code:`OPR_PRDS_BY_{prefix}_VINTAGE`,
+    :code:`FIN_PRDS_BY_{prefix}_VINTAGE`), by project
+    (:code:`{prefix}_OPR_PRDS`, :code:`{prefix}_FIN_PRDS`), and the
+    project-vintages operational (incurring capital costs) in each period
+    (:code:`{prefix}_VNTS_OPR_IN_{in_period_suffix}`,
+    :code:`{prefix}_VNTS_FIN_IN_{in_period_suffix}`). The periods of a
+    vintage are determined by :code:`relevant_periods_by_project_vintage`
+    with the operational and the financial lifetime respectively.
+    """
+    add_relevant_period_sets(m, prefix, "OPR", operational_lifetime, in_period_suffix)
+    add_relevant_period_sets(m, prefix, "FIN", financial_lifetime, in_period_suffix)
+
+
+def add_relevant_period_sets(m, prefix, kind, lifetime, in_period_suffix):
+    """
+    Add the operational (*kind* OPR) or financial (*kind* FIN) period sets
+    of a new-build capacity type, determined with the *lifetime* param; see
+    :code:`add_vintage_period_sets`.
+    """
+    vintages = f"{prefix}_VNTS"
+    by_vintage = f"{kind}_PRDS_BY_{prefix}_VINTAGE"
+
+    def periods_by_vintage(mod, prj, v):
+        return relevant_periods_by_project_vintage(
+            future_trajectory_periods=mod.PERIOD_FUTURE_TRAJECTORY[v],
+            period_start_year=mod.period_start_year,
+            period_end_year=mod.period_end_year,
+            vintage=v,
+            lifetime_yrs=getattr(mod, lifetime)[prj, v],
+        )
+
+    def periods_by_project(mod):
+        return project_relevant_periods(
+            project_vintages_set=getattr(mod, vintages),
+            relevant_periods_by_project_vintage_set=getattr(mod, by_vintage),
+        )
+
+    def vintages_in_period(mod, p):
+        return project_vintages_relevant_in_period(
+            project_vintage_set=getattr(mod, vintages),
+            relevant_periods_by_project_vintage_set=getattr(mod, by_vintage),
+            period=p,
+        )
+
+    m.add_component(
+        by_vintage, Set(getattr(m, vintages), initialize=periods_by_vintage)
+    )
+    m.add_component(
+        f"{prefix}_{kind}_PRDS", Set(dimen=2, initialize=periods_by_project)
+    )
+    m.add_component(
+        f"{prefix}_VNTS_{kind}_IN_{in_period_suffix}",
+        Set(m.PERIODS, dimen=2, initialize=vintages_in_period),
+    )
+
+
+def new_build_vintage_rows_sql(subscenarios, capacity_types, columns):
+    """
+    :param subscenarios: SubScenarios object with all subscenario info
+    :param capacity_types: the new-build capacity types
+    :param columns: the columns of inputs_project_new_cost to select, in
+        order, after project and vintage
+    :return: SQL selecting project, vintage and *columns* of the
+        inputs_project_new_cost rows of the portfolio's projects of
+        *capacity_types*, for the vintages that are periods of the
+        temporal scenario
+    """
+    column_list = ",\n        ".join(columns)
+    capacity_type_list = ", ".join(f"'{c}'" for c in capacity_types)
+    return f"""SELECT project, vintage, {column_list}
+        FROM inputs_project_portfolios
+        CROSS JOIN
+        (SELECT period AS vintage
+        FROM inputs_temporal_periods
+        WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}
+        ) as relevant_vintages
+        INNER JOIN
+        (SELECT project, vintage, {column_list}
+        FROM inputs_project_new_cost
+        WHERE project_new_cost_scenario_id =
+        {subscenarios.PROJECT_NEW_COST_SCENARIO_ID}) as cost
+        USING (project, vintage)
+        WHERE project_portfolio_scenario_id =
+        {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+        AND capacity_type IN ({capacity_type_list})"""
+
+
+# The new-build capacity types, whose operational periods follow from their
+# vintages and operational lifetimes (see add_vintage_period_sets); dr_new,
+# whose operational periods are all periods, is not one of them
+NEW_BUILD_CAPACITY_TYPES = [
+    "energy_new_lin",
+    "fuel_prod_new",
+    "gen_new_bin",
+    "gen_new_lin",
+    "stor_new_bin",
+    "stor_new_lin",
+]
+
+
+def period_trajectories(periods):
+    """
+    :param periods: (period, period_start_year, period_end_year,
+        prev_period) of the model's periods, in model order (prev_period
+        None where it isn't specified), as from :code:`get_model_periods`
+    :return: dictionaries of the start year, the end year, and the periods
+        on the future trajectory of each period, determined with the same
+        functions as the model's period sets (see
+        :code:`gridpath.temporal.investment.periods`)
+    """
+    # Imported here, as the periods module imports (through the operational
+    # types' common functions) this module
+    from gridpath.temporal.investment.periods import (
+        default_prev_period,
+        periods_back_to_first_period,
+        periods_on_future_trajectory,
+    )
+
+    period_list = [row[0] for row in periods]
+    period_start_year = {row[0]: row[1] for row in periods}
+    period_end_year = {row[0]: row[2] for row in periods}
+    prev_period = {
+        prd: prev if prev is not None else default_prev_period(period_list, prd)
+        for (prd, _, _, prev) in periods[1:]
+    }
+    back_to_first_period = {
+        prd: periods_back_to_first_period(
+            period=prd, first_period=period_list[0], prev_period=prev_period
+        )
+        for prd in period_list
+    }
+    future_trajectory = {
+        prd: periods_on_future_trajectory(
+            period=prd,
+            periods=period_list,
+            periods_back_to_first_period_by_period=back_to_first_period,
+        )
+        for prd in period_list
+    }
+    return period_start_year, period_end_year, future_trajectory
+
+
+def new_build_operational_periods_by_vintage(periods, vintage_lifetimes):
+    """
+    :param periods: (period, period_start_year, period_end_year,
+        prev_period) of the model's periods, in model order (prev_period
+        None where it isn't specified), as from :code:`get_model_periods`
+    :param vintage_lifetimes: (project, vintage, operational_lifetime_yrs)
+        of the new-build project-vintages, as from
+        :code:`new_build_vintage_rows_sql`
+    :return: dictionary of the periods in which each (project, vintage) is
+        operational, determined with the same functions as the model's
+        operational period sets (:code:`OPR_PRDS_BY_{prefix}_VINTAGE`, see
+        :code:`add_vintage_period_sets`)
+    """
+    period_start_year, period_end_year, future_trajectory = period_trajectories(periods)
+
+    # A vintage outside the model's periods (or without a lifetime) fails
+    # the model's data loading, so is left out
+    return {
+        (prj, vintage): relevant_periods_by_project_vintage(
+            future_trajectory_periods=future_trajectory[vintage],
+            period_start_year=period_start_year,
+            period_end_year=period_end_year,
+            vintage=vintage,
+            lifetime_yrs=lifetime_yrs,
+        )
+        for prj, vintage, lifetime_yrs in vintage_lifetimes
+        if vintage in period_start_year and lifetime_yrs is not None
+    }
+
+
+def get_model_periods(conn, subscenarios, subproblem, stage):
+    """
+    :param subproblem: the subproblem ID in the database
+    :param stage: the stage ID in the database
+    :return: (period, period_start_year, period_end_year, prev_period) of
+        the rows of the model's periods.tab, in the same order
+    """
+    from gridpath.temporal.investment import periods as periods_module
+
+    return [
+        (row[0], row[2], row[3], row[5])
+        for row in periods_module.get_inputs_from_database(
+            scenario_id=None,
+            subscenarios=subscenarios,
+            weather_iteration=None,
+            hydro_iteration=None,
+            availability_iteration=None,
+            subproblem=subproblem,
+            stage=stage,
+            conn=conn,
+        ).fetchall()
+    ]
+
+
+def get_new_build_operational_periods(conn, subscenarios, subproblem, stage):
+    """
+    :param subproblem: the subproblem ID in the database
+    :param stage: the stage ID in the database
+    :return: the portfolio projects of the new-build capacity types, the
+        subproblem's periods, and dictionary of the periods in which each
+        (project, vintage) is operational (see
+        :code:`new_build_operational_periods_by_vintage`)
+    """
+    c = conn.cursor()
+    periods = get_model_periods(conn, subscenarios, subproblem, stage)
+    capacity_type_list = ", ".join(f"'{ct}'" for ct in NEW_BUILD_CAPACITY_TYPES)
+    projects = [
+        prj for (prj,) in c.execute(f"""SELECT project FROM inputs_project_portfolios
+            WHERE project_portfolio_scenario_id =
+            {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+            AND capacity_type IN ({capacity_type_list})
+            ORDER BY project""").fetchall()
+    ]
+    periods_by_vintage = new_build_operational_periods_by_vintage(
+        periods=periods,
+        vintage_lifetimes=c.execute(
+            new_build_vintage_rows_sql(
+                subscenarios=subscenarios,
+                capacity_types=NEW_BUILD_CAPACITY_TYPES,
+                columns=["operational_lifetime_yrs"],
+            )
+        ).fetchall(),
+    )
+
+    return projects, [row[0] for row in periods], periods_by_vintage
+
+
+# Tolerance for comparing years, which may be fractional
+LIFETIME_YEARS_TOLERANCE = 1e-6
+
+
+def vintage_lifetime_period_findings(periods, vintage_lifetimes):
+    """
+    :param periods: (period, period_start_year, period_end_year,
+        prev_period) of the model's periods, as from
+        :code:`get_model_periods`
+    :param vintage_lifetimes: (project, vintage, lifetime_yrs) of the
+        new-build project-vintages
+    :return: the (project, vintage, lifetime_yrs)s whose lifetime ends
+        before the end of the vintage's own period, and the (project,
+        vintage, period, years)s whose lifetime ends partway through a
+        period on the vintage's future trajectory, after *years* of it
+
+    A vintage counts in a period (is operational in it, or incurs capital
+    costs in it) only if its lifetime lasts through the end of the period
+    (see :code:`relevant_periods_by_project_vintage`). A lifetime ending
+    before the end of the vintage's own period therefore never counts, and
+    one ending partway through a later period loses that period entirely.
+    A lifetime ending at a period boundary, in a gap between periods, or
+    after the last period is not reported. Period lengths may differ, so
+    the comparison uses the actual start and end years of the periods on
+    each vintage's trajectory.
+    """
+    period_start_year, period_end_year, future_trajectory = period_trajectories(periods)
+    tol = LIFETIME_YEARS_TOLERANCE
+    no_period = []
+    cut_short = []
+    for prj, vintage, lifetime_yrs in vintage_lifetimes:
+        if vintage not in period_start_year or lifetime_yrs is None:
+            continue
+        life_end = period_start_year[vintage] + lifetime_yrs
+        if life_end < period_end_year[vintage] - tol:
+            no_period.append((prj, vintage, lifetime_yrs))
+            continue
+        for prd in future_trajectory[vintage]:
+            if period_start_year[prd] + tol < life_end < period_end_year[prd] - tol:
+                cut_short.append(
+                    (prj, vintage, prd, round(life_end - period_start_year[prd], 6))
+                )
+    return no_period, cut_short
+
+
+def validate_vintage_lifetimes(
+    conn,
+    scenario_id,
+    subscenarios,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    gridpath_module,
+    capacity_type,
+):
+    """
+    Check the operational and financial lifetimes of the *capacity_type*
+    project-vintages against the subproblem's periods (see
+    :code:`write_vintage_lifetime_findings`).
+
+    :param subproblem: the subproblem ID in the database
+    :param stage: the stage ID in the database
+    """
+    write_vintage_lifetime_findings(
+        conn=conn,
+        scenario_id=scenario_id,
+        weather_iteration=weather_iteration,
+        hydro_iteration=hydro_iteration,
+        availability_iteration=availability_iteration,
+        subproblem=subproblem,
+        stage=stage,
+        gridpath_module=gridpath_module,
+        db_table="inputs_project_new_cost",
+        periods=get_model_periods(conn, subscenarios, subproblem, stage),
+        vintage_rows=conn.cursor()
+        .execute(
+            new_build_vintage_rows_sql(
+                subscenarios=subscenarios,
+                capacity_types=[capacity_type],
+                columns=["operational_lifetime_yrs", "financial_lifetime_yrs"],
+            )
+        )
+        .fetchall(),
+        entity="project",
+        lifetime_columns=["operational_lifetime_yrs", "financial_lifetime_yrs"],
+    )
+
+
+def write_vintage_lifetime_findings(
+    conn,
+    scenario_id,
+    weather_iteration,
+    hydro_iteration,
+    availability_iteration,
+    subproblem,
+    stage,
+    gridpath_module,
+    db_table,
+    periods,
+    vintage_rows,
+    entity,
+    lifetime_columns,
+):
+    """
+    Check new-build lifetimes against the periods (see
+    :code:`vintage_lifetime_period_findings`) and write the findings to the
+    validation table: High severity for a lifetime that covers no period, as
+    the capacity would then never be operational (operational lifetime) or
+    never incur its capital cost (financial lifetime, i.e. the build would
+    be free); Low severity for a lifetime ending partway through a period,
+    which then doesn't count, so that part of the lifetime is lost (fewer
+    operational years, or capital costs that are never charged).
+
+    :param subproblem: the subproblem ID in the database
+    :param stage: the stage ID in the database
+    :param periods: the model's periods, as from :code:`get_model_periods`
+    :param vintage_rows: (*entity*, vintage, operational lifetime, financial
+        lifetime) of the new-build vintages
+    :param entity: what the rows' first column is, e.g. project
+    :param lifetime_columns: the names of the operational and financial
+        lifetime columns of *db_table*
+    """
+
+    def write(severity, errors):
+        write_validation_to_database(
+            conn=conn,
+            scenario_id=scenario_id,
+            weather_iteration=weather_iteration,
+            hydro_iteration=hydro_iteration,
+            availability_iteration=availability_iteration,
+            subproblem_id=subproblem,
+            stage_id=stage,
+            gridpath_module=gridpath_module,
+            db_table=db_table,
+            severity=severity,
+            errors=errors,
+        )
+
+    operational_column, financial_column = lifetime_columns
+    # The lifetimes' positions in the rows (after the entity and vintage)
+    for index, column, label, consequence in [
+        (
+            2,
+            operational_column,
+            "Operational lifetime",
+            "the capacity is never operational",
+        ),
+        (
+            3,
+            financial_column,
+            "Financial lifetime",
+            "the capacity never incurs its capital cost",
+        ),
+    ]:
+        no_period, cut_short = vintage_lifetime_period_findings(
+            periods=periods,
+            vintage_lifetimes=[(row[0], row[1], row[index]) for row in vintage_rows],
+        )
+        write(
+            severity="High",
+            errors=(
+                [
+                    f"{label} ({column}) ends before the end of the vintage's "
+                    f"period for ({entity}, vintage, lifetime): {no_period}, so "
+                    f"{consequence}. A vintage counts in a period only if its "
+                    f"lifetime lasts through the end of the period."
+                ]
+                if no_period
+                else []
+            ),
+        )
+        write(
+            severity="Low",
+            errors=(
+                [
+                    f"{label} ({column}) ends partway through a period for "
+                    f"({entity}, vintage, period, years into the period): "
+                    f"{cut_short}. A vintage counts in a period only if its "
+                    f"lifetime lasts through the end of the period, so these "
+                    f"years are not counted."
+                ]
+                if cut_short
+                else []
+            ),
+        )
+
+
 # Specified projects common functions
 SPEC_FIXED_COST_COLUMNS = [
     "fixed_cost_per_mw_yr",
@@ -212,6 +648,113 @@ SPEC_FIXED_COST_COLUMNS = [
 ]
 
 
+# The capacity types whose capacity is given in the specified capacity
+# inputs (see spec_get_inputs_from_database); a project of these types is
+# operational only in the periods with a specified capacity row
+SPEC_CAPACITY_TYPES = [
+    "energy_spec",
+    "fuel_prod_spec",
+    "gen_ret_bin",
+    "gen_ret_lin",
+    "gen_spec",
+    "gen_stor_hyb_spec",
+    "stor_spec",
+]
+
+
+def spec_capacity_rows_sql(subscenarios, subproblem, capacity_types):
+    """
+    :param subproblem: the subproblem ID in the database
+    :param capacity_types: the specified capacity types to select
+    :return: SQL selecting the project, period, and capacity columns
+        (:code:`SPEC_CAPACITY_COLUMNS`) of the portfolio projects of
+        *capacity_types* in the subproblem's periods, with period = 0 rows
+        applying to every period. These rows are the projects' operational
+        periods in the model, so the operational characteristics inputs are
+        written for these periods only (see
+        :code:`spec_non_operational_periods_sql`).
+    """
+    capacity_sql = period_wildcard_rows_sql(
+        table="inputs_project_specified_capacity",
+        columns=["project", "period"] + SPEC_CAPACITY_COLUMNS,
+        key_columns=["project", "project_specified_capacity_scenario_id"],
+        row_filter=f"project_specified_capacity_scenario_id = "
+        f"{subscenarios.PROJECT_SPECIFIED_CAPACITY_SCENARIO_ID}",
+        periods_sql=subproblem_periods_sql(
+            subscenarios.TEMPORAL_SCENARIO_ID, subproblem
+        ),
+    )
+    capacity_types_sql = ", ".join(f"'{t}'" for t in capacity_types)
+    return f"""
+        SELECT project, period, {", ".join(SPEC_CAPACITY_COLUMNS)}
+        FROM inputs_project_portfolios
+        CROSS JOIN
+        (SELECT period
+        FROM inputs_temporal_periods
+        WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}) as relevant_periods
+        INNER JOIN
+        ({capacity_sql}) as capacity
+        USING (project, period)
+        WHERE project_portfolio_scenario_id = {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+        AND capacity_type IN ({capacity_types_sql})
+        AND period in (
+                  SELECT DISTINCT period
+                  FROM inputs_temporal
+                  WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}
+                  AND subproblem_id = {subproblem}
+               )
+        """
+
+
+def spec_non_operational_periods_sql(subscenarios, subproblem):
+    """
+    :param subproblem: the subproblem ID in the database
+    :return: SQL selecting the (project, period)s of the subproblem's
+        periods in which a portfolio project of a specified capacity type is
+        not operational, i.e. has no row in :code:`spec_capacity_rows_sql`
+    """
+    capacity_types_sql = ", ".join(f"'{t}'" for t in SPEC_CAPACITY_TYPES)
+    periods_sql = subproblem_periods_sql(subscenarios.TEMPORAL_SCENARIO_ID, subproblem)
+    capacity_sql = spec_capacity_rows_sql(
+        subscenarios=subscenarios,
+        subproblem=subproblem,
+        capacity_types=SPEC_CAPACITY_TYPES,
+    )
+    return f"""
+        SELECT project, period
+        FROM inputs_project_portfolios
+        CROSS JOIN ({periods_sql}) AS subproblem_periods
+        WHERE project_portfolio_scenario_id = {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+        AND capacity_type IN ({capacity_types_sql})
+        EXCEPT
+        SELECT project, period
+        FROM ({capacity_sql})
+        """
+
+
+def spec_projects_not_operational_sql(subscenarios, subproblem):
+    """
+    :param subproblem: the subproblem ID in the database
+    :return: SQL selecting the portfolio projects of the specified capacity
+        types that aren't operational in any of the subproblem's periods,
+        i.e. have no row in :code:`spec_capacity_rows_sql`
+    """
+    capacity_types_sql = ", ".join(f"'{t}'" for t in SPEC_CAPACITY_TYPES)
+    capacity_sql = spec_capacity_rows_sql(
+        subscenarios=subscenarios,
+        subproblem=subproblem,
+        capacity_types=SPEC_CAPACITY_TYPES,
+    )
+    return f"""
+        SELECT project
+        FROM inputs_project_portfolios
+        WHERE project_portfolio_scenario_id = {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
+        AND capacity_type IN ({capacity_types_sql})
+        EXCEPT
+        SELECT project FROM ({capacity_sql})
+        """
+
+
 def spec_get_inputs_from_database(conn, subscenarios, subproblem, capacity_type):
     """
     Get the various capacity and fixed cost parameters for projects with
@@ -219,18 +762,13 @@ def spec_get_inputs_from_database(conn, subscenarios, subproblem, capacity_type)
     """
     db_subproblem = subproblem if subproblem != "" else 1
 
-    # Capacity and fixed costs with period = 0 rows applying to every period;
-    # rows with no capacity of any kind count as absent
-    capacity_sql = period_wildcard_rows_sql(
-        table="inputs_project_specified_capacity",
-        columns=["project", "period"] + SPEC_CAPACITY_COLUMNS,
-        key_columns=["project", "project_specified_capacity_scenario_id"],
-        row_filter=f"project_specified_capacity_scenario_id = "
-        f"{subscenarios.PROJECT_SPECIFIED_CAPACITY_SCENARIO_ID} "
-        f"AND {SPEC_CAPACITY_PRESENT_SQL}",
-        periods_sql=subproblem_periods_sql(
-            subscenarios.TEMPORAL_SCENARIO_ID, db_subproblem
-        ),
+    # Capacity rows (see spec_capacity_rows_sql), which define the projects'
+    # operational periods, and fixed costs with period = 0 rows applying to
+    # every period
+    capacity_sql = spec_capacity_rows_sql(
+        subscenarios=subscenarios,
+        subproblem=db_subproblem,
+        capacity_types=[capacity_type],
     )
     fixed_cost_sql = period_wildcard_rows_sql(
         table="inputs_project_specified_fixed_cost",
@@ -265,25 +803,10 @@ def spec_get_inputs_from_database(conn, subscenarios, subproblem, capacity_type)
         fuel_release_capacity_fixed_cost_per_fuelunitperhour_yr,
         fuel_production_capacity_fixed_cost_per_fuelunitperhour_yr,
         fuel_storage_capacity_fixed_cost_per_fuelunit_yr
-        FROM inputs_project_portfolios
-        CROSS JOIN
-        (SELECT period
-        FROM inputs_temporal_periods
-        WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}) as relevant_periods
-        INNER JOIN
-        ({capacity_sql}) as capacity
-        USING (project, period)
+        FROM ({capacity_sql}) as capacity
         LEFT JOIN -- operational periods are based on capacity; fixed costs are optional
         ({fixed_cost_sql}) as fixed_om
         USING (project, period)
-        WHERE project_portfolio_scenario_id = {subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID}
-        AND capacity_type = '{capacity_type}'
-        AND period in (
-                  SELECT DISTINCT period
-                  FROM inputs_temporal
-                  WHERE temporal_scenario_id = {subscenarios.TEMPORAL_SCENARIO_ID}
-                  AND subproblem_id = {db_subproblem}
-               )
         ;""")
 
     return spec_project_params
@@ -307,16 +830,17 @@ def validate_spec_capacity_coverage(
     validation table.
 
     A project is operational in exactly the periods for which it has a row in
-    ``inputs_project_specified_capacity`` with at least one capacity column
-    filled in (a row with every capacity column NULL counts as absent), or
-    in every period if its row is for period 0.
-    Leaving periods out is the intended way to model a project that retires,
-    or comes online, within the study horizon, and a project may have no row
-    at all in the periods of a given subproblem, so that one
+    ``inputs_project_specified_capacity``, or in every period if its row is
+    for period 0. Leaving periods out is the intended way to model a project
+    that retires, or comes online, within the study horizon, and a project
+    may have no row at all in the periods of a given subproblem, so that one
     specified-capacity subscenario can serve runs over different horizons.
-    Only a project with no row in any period of the subscenario is an error
-    (High severity), as that is most likely a naming mismatch between the
-    portfolio and the capacity inputs.
+    Two High-severity errors: a project with no row in any period of the
+    subscenario, as that is most likely a naming mismatch between the
+    portfolio and the capacity inputs, and a row with every capacity column
+    NULL, which carries no capacity of any kind; a blank row is not how a
+    project is made absent (omit the row instead), and a NULL would otherwise
+    mean "absent" here and "no limit" in the transmission capacity table.
     Two Low-severity notes flag the cases worth a second look: a project
     with capacity in none of this subproblem's periods, which will not be
     in the model at all, and a project whose coverage of this subproblem's
@@ -341,18 +865,24 @@ def validate_spec_capacity_coverage(
     )
 
     c = conn.cursor()
-    # Rows with no capacity of any kind count as absent, as in
-    # spec_get_inputs_from_database
     capacity_periods_sql = f"""
         SELECT project, period
         FROM inputs_project_specified_capacity
         WHERE project_specified_capacity_scenario_id =
         {subscenarios.PROJECT_SPECIFIED_CAPACITY_SCENARIO_ID}
-        AND {SPEC_CAPACITY_PRESENT_SQL}
         ;"""
     periods_by_project = dict()
     for project, period in c.execute(capacity_periods_sql).fetchall():
         periods_by_project.setdefault(project, set()).add(period)
+
+    blank_rows = [
+        (project, period) for project, period in c.execute(f"""SELECT project, period
+            FROM inputs_project_specified_capacity
+            WHERE project_specified_capacity_scenario_id =
+            {subscenarios.PROJECT_SPECIFIED_CAPACITY_SCENARIO_ID}
+            AND {SPEC_CAPACITY_BLANK_SQL}
+            ORDER BY project, period;""").fetchall() if project in projects
+    ]
 
     # The same period scoping as spec_get_inputs_from_database
     subproblem_periods = sorted(
@@ -386,6 +916,24 @@ def validate_spec_capacity_coverage(
             req_idxs=projects,
             idx_label="project",
             msg="Expected specified capacity in at least one period.",
+        ),
+    )
+
+    # A blank row carries no capacity of any kind; the project is made absent
+    # in a period by omitting the row, not by blanking it
+    write(
+        severity="High",
+        errors=(
+            [
+                "Specified capacity row(s) with every capacity column blank for "
+                "(project, period): {}. A blank row is not allowed: omit the row "
+                "to make the project absent in that period, or give it a "
+                "capacity (zero keeps it in the model at zero capacity).".format(
+                    blank_rows
+                )
+            ]
+            if blank_rows
+            else []
         ),
     )
 

@@ -54,13 +54,29 @@ def add_model_components(
     | Expressions                                                             |
     +=========================================================================+
     | | :code:`Capacity_Cost_in_Period`                                       |
+    | | *Defined Over*: :code:`PRJ_FIN_PRDS`                                  |
+    |                                                                         |
+    | Each project's capital costs in each financial period (the periods in   |
+    | which a vintage's financial lifetime lasts through the end of the       |
+    | period), based on its capacity_type. For the purpose, call the          |
+    | *capacity_cost_rule* method from the respective capacity-type module.   |
+    +-------------------------------------------------------------------------+
+    | | :code:`Energy_Cost_in_Period`                                         |
+    | | *Defined Over*: :code:`PRJ_FIN_PRDS`                                  |
+    |                                                                         |
+    | Each project's energy procurement costs in each financial period, from  |
+    | the *energy_cost_rule* method of the respective capacity-type module.   |
+    +-------------------------------------------------------------------------+
+    | | :code:`Fixed_Cost_in_Period`                                          |
     | | *Defined Over*: :code:`PRJ_OPR_PRDS`                                  |
     |                                                                         |
-    | This expression describe each project's capacity-related costs for each |
-    | operational period, based on its capacity_type. For the purpose, call   |
-    | the *capacity_cost_rule* method from the respective capacity-type       |
-    | module. If the subproblem is less than a full year (e.g. in production- |
-    | cost mode with 365 daily subproblems), the costs are scaled down        |
+    | Each project's fixed costs in each operational period (the periods in   |
+    | which a vintage's operational lifetime lasts through the end of the     |
+    | period), from the *fixed_cost_rule* method of the respective            |
+    | capacity-type module.                                                   |
+    +-------------------------------------------------------------------------+
+    | If the subproblem is less than a full year (e.g. in production-cost     |
+    | mode with 365 daily subproblems), the costs are scaled down             |
     | proportionally.                                                         |
     +-------------------------------------------------------------------------+
 
@@ -284,10 +300,12 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
     # Insert new results
     agg_sql = """
         INSERT INTO results_project_costs_capacity_agg
-        (scenario_id, load_zone, period, subproblem_id, stage_id,
+        (scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        load_zone, period, subproblem_id, stage_id,
         spinup_or_lookahead, fraction_of_hours_in_subproblem, capacity_cost)
         
-        SELECT scenario_id, load_zone, period, subproblem_id, stage_id,
+        SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        load_zone, period, subproblem_id, stage_id,
         spinup_or_lookahead, fraction_of_hours_in_subproblem,
         (capacity_cost * fraction_of_hours_in_subproblem) AS capacity_cost
         FROM spinup_or_lookahead_ratios
@@ -307,14 +325,41 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
         -- load_zone, and spinup_or_lookahead combinations add the capacity 
         -- costs which will be derated by the fraction_of_hours_in_subproblem
         INNER JOIN
-        (SELECT scenario_id, subproblem_id, stage_id, period, load_zone,
+        (SELECT scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone,
         SUM(capacity_cost) AS capacity_cost
         FROM results_project_period
-        GROUP BY scenario_id, subproblem_id, stage_id, period, load_zone
+        GROUP BY scenario_id, weather_iteration, hydro_iteration, availability_iteration,
+        subproblem_id, stage_id, period, load_zone
         ) AS cap_table
         USING (scenario_id, subproblem_id, stage_id, period, load_zone)
         ;"""
 
     spin_on_database_lock(
         conn=db, cursor=c, sql=agg_sql, data=(scenario_id,), many=False
+    )
+
+    # Update the capacity cost removing the fraction attributable to the
+    # spinup and lookahead hours
+    update_sql = """
+        UPDATE results_project_period
+        SET capacity_cost_wo_spinup_or_lookahead = capacity_cost * (
+            SELECT fraction_of_hours_in_subproblem
+            FROM spinup_or_lookahead_ratios
+            WHERE spinup_or_lookahead = 0
+            AND results_project_period.scenario_id =
+            spinup_or_lookahead_ratios.scenario_id
+            AND results_project_period.subproblem_id =
+            spinup_or_lookahead_ratios.subproblem_id
+            AND results_project_period.stage_id =
+            spinup_or_lookahead_ratios.stage_id
+            AND results_project_period.period =
+            spinup_or_lookahead_ratios.period
+        )
+        WHERE scenario_id = ?
+        ;
+    """
+
+    spin_on_database_lock(
+        conn=db, cursor=c, sql=update_sql, data=(scenario_id,), many=False
     )

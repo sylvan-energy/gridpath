@@ -426,6 +426,23 @@ type, or :code:`period = 0`), and the group can carry flat limits; see :code:`gr
 * Representative periods, days, or other horizons repeated across the
   study: a named timepoint or horizon map.
 
+**Balancing horizons spanning several samples.** With representative
+days, a project's balancing horizon is usually the sampled day itself, so
+it is balanced within each sample and nothing links one sample to the
+next. The balancing horizon can instead be expanded to span several
+sampled days with different weights: a 'month' or 'year' balancing type
+whose horizon holds a peak day of weight 1 followed by a median day of
+weight 14 (or 364) lets horizon-level constraints move energy between the
+sampled days. Energy budgets and the other horizon totals (hydro budgets
+and budget allocations, water-link horizon flow bounds, reservoir target
+releases) weight each timepoint by its hours and weight, so they apply to
+the energy the horizon represents. The :code:`stor` operational type reads
+such a horizon as a sequence of sample blocks, each repeated as many times
+as its weight, and carries the energy in storage across the repeats (see
+the :code:`stor` module documentation). Other chained quantities, e.g. the
+state of charge of the other storage-like operational types and reservoir
+volumes, follow the horizon's chronology once, as within a single sample.
+
 .. note:: Databases created with GridPath v2026.13.1 or earlier need to be
     recreated to use :code:`period = 0` specified capacity rows (which
     changed the :code:`project_operational_periods` and
@@ -744,13 +761,23 @@ regulation up and down, spinning reserves, load-following up and down, inertia r
 frequency response. The implementation of each reserve type is standardized.
 The user must define the reserve balancing areas along with any penalties
 for violation of the reserve-balance constraints. For each balancing area,
-the reserve requirement for each timepoint must be specified. Only
-exogenously-specified reserves are implemented at this stage. Each project
-that can provide the reserve type must then be assigned a balancing area to
-whose reserve-balance constraint it can contribute. The project-level
-reserve-provision variables are dynamically added to the project's operating
-constraints if the project can provide each reserve type. Total reserve
-provision by projects in each balancing area is then aggregated and
+the reserve requirement for each timepoint must be specified. The
+requirement can also be specified as a percentage of load: of load zones'
+whole load, net of load modifiers, or of individual load components' load:
+their static load, adjusted for distribution losses, net of the load modifiers
+of the ``load_component_modifier`` and ``load_component_shift`` operational
+types linked to them. Only exogenously-specified reserves are implemented at
+this stage. Each project
+that can provide the reserve type must then be assigned one or more
+balancing areas to whose reserve-balance constraints it can contribute. The
+project-level reserve-provision variables are dynamically added to the
+project's operating constraints if the project can provide each reserve
+type. A project assigned to a single balancing area contributes its total
+provision to that area. A project assigned to several balancing areas
+decides in each timepoint how to split its total provision among them; the
+user can cap the share of the total that may go to each area
+(:code:`max_fraction_of_provision`, defaulting to 1, i.e. no cap). Total
+reserve provision by projects in each balancing area is then aggregated and
 constrained to equal the BA's reserve requirement in each timepoint. The
 user can optionally allow these constraints to be violated at a cost. Any
 reserve-balance constraint violation penalty costs are added to the
@@ -867,6 +894,52 @@ Performance Standard
 
 GridPath can optionally impose a performance standard requirement, i.e. limiting the
 emissions intensity of energy produced by a set of projects.
+
+.. _generic-policy-section-ref:
+
+Generic Policy
+--------------
+
+GridPath can also impose user-defined policies. A policy is enforced in one or
+more policy zones over balancing-type horizons (or over period-month-hour
+slices of day). Each project or transmission line mapped to a policy zone
+contributes to the policy through a *compliance type*, e.g. a linear function
+of its output and capacity (``f_output``), its carbon emissions
+(``emissions``), a flat horizon amount, or its transmission losses. The
+requirement is the sum of a scalar, a coefficient times the load in the policy
+zone's mapped load zones, and a coefficient times the requirement's *base*: the
+output over the horizon or the capacity in the horizon's period of the
+requirement's *base projects*, each weighted by a multiplier. Like the reserve
+requirements, which can be a percentage of load plus a percentage of selected
+projects' output or capacity, the base is part of the requirement's definition
+and is specified separately from the project contributions: a project can
+drive the requirement without counting toward meeting it and vice versa. The
+base can also include the energy (load zone, market) pairs buy net
+(``net_purchases``), buy (``purchases``) or sell (``sales``) over the horizon,
+e.g. so that an emissions intensity standard applies to own generation plus
+market purchases. Net purchases can be used in any requirement. Gross
+purchases and sales reuse the variable that counts the pair's purchases
+toward the same zone's import emissions, so they require the pair to count
+its import emissions toward the zone (with the ``gross`` import-emissions
+basis) at an intensity of at least the base coefficient times the pair's
+purchases and sales multipliers: counting more purchases than the model
+actually makes then always adds more emissions than headroom. A
+horizon requirement is a floor by default (the contributions must be at least
+the requirement) and can be declared a ceiling instead
+(``policy_requirement_sense`` = ``max``), e.g. a cap on the generation of the
+mapped projects, or an emissions intensity standard (``emissions``
+contributions from the emitting projects, a ``max`` requirement scaling with
+the ``output`` base of the projects the standard applies to). Transmission
+lines and market purchases mapped to a policy zone with the
+``import_emissions`` compliance type add the emissions of the power they
+import into the zone to the policy's contributions, at an import intensity
+and, in a zone with the ``net_prd`` import-emissions basis, less a credit for
+exports at an export intensity (the same accounting as the carbon cap's
+tracked imports); since the imported-power variables are bounded from below
+only, this is available for ``max`` requirements. Carbon credits purchased by
+the mapped projects from the carbon credits zones mapped to the policy zone
+reduce the policy's contributions, as for the carbon cap. Each policy zone can
+allow violations of its requirements at a penalty per unit.
 
 .. _custom-modules-section-ref:
 

@@ -14,19 +14,19 @@ maintainers = [
 keywords = ["energy", "electricity", "power", "renewables", "planning", "operations"]
 requires-python = ">=3.11"
 dependencies = [
-    "Pyomo==6.10.1", # Optimization modeling language
-    "pandas==3.0.3", # Data-processing
-    "bokeh==3.9.1", # Visualization library
+    "Pyomo==6.11.0", # Optimization modeling language
+    "pandas==3.1.2", # Data-processing
+    "bokeh==3.9.2", # Visualization library
     "pscript==0.8.1", # Python to JavaScript compiler (for viz)
     "networkx==3.6.1", # network package for DC OPF
     "PyUtilib==6.0.0", # used for solver temp file management
-    "highspy==1.15.1", # HiGHS Python interface (default solver)
+    "highspy==1.16.1", # HiGHS Python interface (default solver)
     # HiGHS plugin shipping the BLAS/AMD/METIS libraries the HiPO parallel
     # interior-point algorithm needs; must always move together with the
     # highspy pin above.
-    "highspy-extras==1.15.1", # HiPO dependencies for highspy
+    "highspy-extras==1.16.1", # HiPO dependencies for highspy
     "dill==0.4.1", # pickling
-    "duckdb==1.5.4", # data-handling
+    "duckdb==2.0.1", # data-handling
     "sphinx-rtd-theme", # documentation theme
 ]
 
@@ -40,7 +40,7 @@ Issues = "https://github.com/sylvan-energy/gridpath/issues"
 # Note: df2img (used only by doc/opchar_img_gen.py, a standalone script that
 # regenerates the checked-in opchar diagram images) is deliberately NOT
 # listed here: its pandas<3.0 constraint can never be satisfied alongside
-# GridPath's own pandas==3.0.3 pin in dependencies (extras are additive,
+# GridPath's own pandas==3.1.2 pin in dependencies (extras are additive,
 # not a replacement). Read the Docs builds straight from doc/source/conf.py
 # and never touches df2img/opchar_img_gen.py, since the images are
 # pre-generated and committed to doc/graphics/. To regenerate them after
@@ -72,6 +72,7 @@ gridpath = "gridpath.cli:main"
 gridpath_run = "gridpath.run_scenario:cli"
 gridpath_run_parallel = "gridpath.run_scenario_parallel:main"
 gridpath_run_e2e = "gridpath.run_end_to_end:cli"
+gridpath_run_e2e_parallel = "gridpath.run_end_to_end_parallel:main"
 gridpath_get_inputs = "gridpath.get_scenario_inputs:main"
 gridpath_import_results = "gridpath.import_scenario_results:cli"
 gridpath_process_results = "gridpath.process_results:main"

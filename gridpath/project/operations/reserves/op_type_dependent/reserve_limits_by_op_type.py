@@ -146,7 +146,7 @@ def generic_load_model_data(
     stage,
     ramp_rate_limit_column_name,
     reserve_provision_ramp_rate_limit_param,
-    ba_column_name,
+    project_bas_input_file,
 ):
     """
 
@@ -158,7 +158,7 @@ def generic_load_model_data(
     :param stage:
     :param ramp_rate_limit_column_name:
     :param reserve_provision_ramp_rate_limit_param:
-    :param ba_column_name: the projects.tab column with the reserve's BA
+    :param project_bas_input_file: the reserve's project-BA .tab file name
     :return:
     """
 
@@ -176,7 +176,7 @@ def generic_load_model_data(
     load_reserve_project_param_from_projects_file(
         data_portal=data_portal,
         projects_file=os.path.join(inputs_directory, "projects.tab"),
-        ba_column_name=ba_column_name,
+        project_bas_file=os.path.join(inputs_directory, project_bas_input_file),
         column_name=ramp_rate_limit_column_name,
         param=getattr(m, reserve_provision_ramp_rate_limit_param),
     )

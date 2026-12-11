@@ -16,8 +16,9 @@
 This operational type is linked to a specific load component that it modifies
 by removing the static load profile for this load component from the load
 balance constraint and adding a modified load profile to the load balance
-constraint that is determined as follows:
-1)
+constraint. With load_modifier_flag 1, the modification also applies to the
+linked load component's load in reserve requirements specified as a
+percentage of that load component.
 """
 
 import os.path
@@ -523,24 +524,27 @@ def load_model_data(
         op_type="load_component_shift",
     )
 
-    # Load data
-    data_portal.load(
-        filename=os.path.join(
-            scenario_directory,
-            weather_iteration,
-            hydro_iteration,
-            availability_iteration,
-            subproblem,
-            stage,
-            "inputs",
-            "load_component_shift_bounds.tab",
-        ),
-        index=mod.LOAD_COMPONENT_SHIFT_PRJS_BT_HRZS,
-        param=(
-            mod.load_component_shift_min_load_mw,
-            mod.load_component_shift_max_load_mw,
-        ),
+    # Load data; there is no file if none of the projects are operational
+    # in the subproblem's periods
+    params_file = os.path.join(
+        scenario_directory,
+        weather_iteration,
+        hydro_iteration,
+        availability_iteration,
+        subproblem,
+        stage,
+        "inputs",
+        "load_component_shift_bounds.tab",
     )
+    if os.path.exists(params_file):
+        data_portal.load(
+            filename=params_file,
+            index=mod.LOAD_COMPONENT_SHIFT_PRJS_BT_HRZS,
+            param=(
+                mod.load_component_shift_min_load_mw,
+                mod.load_component_shift_max_load_mw,
+            ),
+        )
 
 
 # Database

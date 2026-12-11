@@ -411,9 +411,11 @@ load-following up and down, frequency response, and inertia reserves.
 The treatment of operating reserves is standardized. It requires defining
 the reserve balancing areas with their associated parameters and setting
 the reserve requirements by balancing area and timepoint; we must
-also assign a balancing area to each project that can provide the reserve;
-the model then takes care of creating the appropriate project-level
-reserve-provision variables, aggregates the provision of reserves, and
+also assign one or more balancing areas to each project that can provide the
+reserve (optionally capping the share of the project's provision that may go
+to each); the model then takes care of creating the appropriate
+project-level reserve-provision variables, aggregates the provision of
+reserves, and
 ensures that total provision of the reserve and the reserve requirement are
 balanced (or that penalties are applied if not).
 
@@ -485,6 +487,31 @@ gridpath.system.policy.performance_standard.performance_standard
 ----------------------------------------------------------------
 
 .. automodule:: gridpath.system.policy.performance_standard.performance_standard
+
+gridpath.system.policy.generic_policy.generic_policy_requirements
+-----------------------------------------------------------------
+
+.. automodule:: gridpath.system.policy.generic_policy.generic_policy_requirements
+
+gridpath.system.policy.generic_policy.policy_requirement_base
+-------------------------------------------------------------
+
+.. automodule:: gridpath.system.policy.generic_policy.policy_requirement_base
+
+gridpath.system.policy.generic_policy.policy_requirement_base_markets
+-----------------------------------------------------------------------
+
+.. automodule:: gridpath.system.policy.generic_policy.policy_requirement_base_markets
+
+gridpath.system.policy.generic_policy.policy_target_balance
+-----------------------------------------------------------
+
+.. automodule:: gridpath.system.policy.generic_policy.policy_target_balance
+
+gridpath.system.policy.generic_policy.aggregate_import_emissions
+----------------------------------------------------------------
+
+.. automodule:: gridpath.system.policy.generic_policy.aggregate_import_emissions
 
 
 Markets

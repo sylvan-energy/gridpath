@@ -596,6 +596,17 @@ class TestExamples(unittest.TestCase):
         scenario_name = "2periods_new_build_2zones_singleBA"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_2periods_new_build_2zones_multi_ba_reserves(self):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_2zones_multi_ba_reserves"
+        example: a Zone1 project provides load-following up to both zones
+        with a cap on the share that may go to Zone2
+        :return:
+        """
+        scenario_name = "2periods_new_build_2zones_multi_ba_reserves"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_2periods_new_build_2zones_transmission(self):
         """
         Check validation and objective function value of
@@ -1477,6 +1488,17 @@ class TestExamples(unittest.TestCase):
         scenario_name = "test_tx_simple"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_test_tx_simple_no_limit_lines(self):
+        """
+        Check validation and objective function value of
+        "test_tx_simple_no_limit_lines" example: test_tx_simple with the
+        two lines that never bind left without flow limits; the objective
+        must be identical to test_tx_simple's
+        :return:
+        """
+        scenario_name = "test_tx_simple_no_limit_lines"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_tx_simple_tmp_emissions(self):
         """
         Check validation and objective function value of
@@ -1924,6 +1946,458 @@ class TestExamples(unittest.TestCase):
         scenario_name = "test_new_solar_carbon_cap_dac"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_test_new_solar_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of
+        "test_new_solar_generic_policy_emissions_cap" example: the
+        "test_new_solar_carbon_cap" example with its carbon cap expressed as a
+        'max' generic policy over the projects' emissions (the 'emissions'
+        compliance type); the objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_dac(self):
+        """
+        Check validation and objective function value of
+        "test_new_solar_generic_policy_emissions_cap_dac" example, the generic
+        policy twin of "test_new_solar_carbon_cap_dac" (the DAC project's
+        negative emissions count toward the policy); the objective is the
+        same as the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_emissions_cap_dac"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_dont_count_tx(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "test_new_solar_generic_policy_emissions_cap_2zones_dont_count_tx"
+        example, the generic policy twin of
+        "test_new_solar_carbon_cap_2zones_dont_count_tx"; the objective is
+        the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_2zones_dont_count_tx"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_load_emissions_intensity(self):
+        """
+        Check validation and objective function value of
+        "test_new_solar_generic_policy_load_emissions_intensity" example: the
+        "test_new_solar_carbon_cap" cap expressed as a 'max' generic policy
+        on emissions per unit of load (the load coefficient times the zone's
+        load equals the original 300-tonne cap); the objective is the same as
+        the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_load_emissions_intensity"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_percent_req(self):
+        """
+        Check validation and objective function value of "2periods_new_build_generic_policy_percent_req" example: the
+        "2periods_new_build_rps_percent_target" example with its energy target expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_percent_req"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_variable_reserves(self):
+        """
+        Check validation and objective function value of "2periods_new_build_generic_policy_variable_reserves" example: the
+        "2periods_new_build_rps_variable_reserves" example with its energy target expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_variable_reserves"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_w_rps_eligible_storage(self):
+        """
+        Check validation and objective function value of "2periods_new_build_generic_policy_w_rps_eligible_storage" example: the
+        "2periods_new_build_rps_w_rps_eligible_storage" example with its energy target expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_w_rps_eligible_storage"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_w_rps_ineligible_storage(self):
+        """
+        Check validation and objective function value of "2periods_new_build_generic_policy_w_rps_ineligible_storage" example: the
+        "2periods_new_build_rps_w_rps_ineligible_storage" example with its energy target expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_w_rps_ineligible_storage"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_halfyear(self):
+        """
+        Check validation and objective function value of "2periods_new_build_generic_policy_halfyear" example: the
+        "2periods_new_build_horizon_energy_target_halfyear" example with its energy target expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_halfyear"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_carbon_credits(self):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_carbon_credits" example: the
+        "test_new_solar_carbon_credits" example with its carbon cap and purchased carbon credits expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_emissions_cap_carbon_credits"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_carbon_credits_w_sell(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_sell" example: the
+        "test_new_solar_carbon_credits_w_sell" example with its carbon cap and purchased carbon credits expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_sell"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy" example: the
+        "test_new_solar_carbon_credits_w_buy" example with its carbon cap and purchased carbon credits expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy_and_sell(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy_and_sell" example: the
+        "test_new_solar_carbon_credits_w_buy_and_sell" example with its carbon cap and purchased carbon credits expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_carbon_credits_w_buy_and_sell"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_generic_policy_performance_standard_carbon_credits(self):
+        """
+        Check validation and objective function value of "test_generic_policy_performance_standard_carbon_credits" example: the
+        "test_performance_standard_carbon_credits" example with its performance standard and purchased carbon credits expressed as a generic policy; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_generic_policy_performance_standard_carbon_credits"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_tx(self):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_2zones_tx" example: the
+        "test_new_solar_carbon_cap_2zones_tx" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_emissions_cap_2zones_tx"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_simple_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_simple_generic_policy_emissions_cap" example: the
+        "test_tx_simple" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_simple_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_simple_tmp_emissions_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_simple_tmp_emissions_generic_policy_emissions_cap" example: the
+        "test_tx_simple_tmp_emissions" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_simple_tmp_emissions_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_simple_additive_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_simple_additive_generic_policy_emissions_cap" example: the
+        "test_tx_simple_additive" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_simple_additive_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_dcopf_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_dcopf_generic_policy_emissions_cap" example: the
+        "test_tx_dcopf" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_dcopf_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_tx_low_carbon_fuel_blend(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_2zones_tx_low_carbon_fuel_blend" example: the
+        "test_new_solar_carbon_cap_2zones_tx_low_carbon_fuel_blend" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_new_solar_generic_policy_emissions_cap_2zones_tx_low_carbon_fuel_blend"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_flow_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_flow_generic_policy_emissions_cap" example: the
+        "test_tx_flow" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_flow_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod" example: the
+        "test_new_solar_carbon_cap_2zones_tx_hydrogen_prod" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod_new(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod_new" example: the
+        "test_new_solar_carbon_cap_2zones_tx_hydrogen_prod_new" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_2zones_tx_hydrogen_prod_new"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_targets_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_targets_generic_policy_emissions_cap" example: the
+        "test_tx_targets" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_targets_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_targets_max_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_targets_max_generic_policy_emissions_cap" example: the
+        "test_tx_targets_max" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_targets_max_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_flow_w_simflow_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_flow_w_simflow_generic_policy_emissions_cap" example: the
+        "test_tx_flow_w_simflow" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_flow_w_simflow_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_emissions_cap_imports(self):
+        """
+        Check validation and objective function value of "test_markets_w_generic_policy_emissions_cap_imports" example: the
+        "test_markets_w_carbon_cap_imports" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_emissions_cap_imports"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_emissions_cap_imports_net_prd(self):
+        """
+        Check validation and objective function value of "test_markets_w_generic_policy_emissions_cap_imports_net_prd" example: the
+        "test_markets_w_carbon_cap_imports_net_prd" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_emissions_cap_imports_net_prd"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_emissions_cap_imports_net_prd_no_export_credit(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_markets_w_generic_policy_emissions_cap_imports_net_prd_no_export_credit" example: the
+        "test_markets_w_carbon_cap_imports_net_prd_no_export_credit" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_emissions_cap_imports_net_prd_no_export_credit"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_emissions_cap_imports_hourly(self):
+        """
+        Check validation and objective function value of "test_markets_w_generic_policy_emissions_cap_imports_hourly" example: the
+        "test_markets_w_carbon_cap_imports_hourly" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_emissions_cap_imports_hourly"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_intensity_std_net_purchases(self):
+        """
+        Check validation and objective function value of
+        "test_markets_w_generic_policy_intensity_std_net_purchases" example:
+        an emissions intensity standard (12 t/MWh) over the base of the
+        projects' output plus the zone's net market purchases (generation
+        plus net purchases is the load, as overgeneration is not allowed).
+        The objective is the same as that of the
+        "test_markets_w_generic_policy_intensity_std_load_twin" example.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_intensity_std_net_purchases"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_intensity_std_load_twin(self):
+        """
+        Check validation and objective function value of
+        "test_markets_w_generic_policy_intensity_std_load_twin" example: the
+        "test_markets_w_generic_policy_intensity_std_net_purchases" example
+        with the standard expressed as a function of the zone's load instead
+        of a base; the objective is the same.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_intensity_std_load_twin"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_markets_w_generic_policy_intensity_std_gross_purchases(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "test_markets_w_generic_policy_intensity_std_gross_purchases" example:
+        an emissions intensity standard (5 t/MWh) over the base of the
+        projects' output plus the zone's gross market purchases, which count
+        toward the standard's emissions at 6 t/MWh; the zone sells in one
+        timepoint and buys in the other, and the sales do not reduce the base.
+        :return:
+        """
+        scenario_name = "test_markets_w_generic_policy_intensity_std_gross_purchases"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_simple_net_prd_imports_generic_policy_emissions_cap(self):
+        """
+        Check validation and objective function value of "test_tx_simple_net_prd_imports_generic_policy_emissions_cap" example: the
+        "test_tx_simple_net_prd_imports" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_simple_net_prd_imports_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_tx_simple_carbon_tax_imports_generic_policy_emissions_cap(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_tx_simple_carbon_tax_imports_generic_policy_emissions_cap" example: the
+        "test_tx_simple_carbon_tax_imports" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_tx_simple_carbon_tax_imports_generic_policy_emissions_cap"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_new_solar_generic_policy_emissions_cap_2zones_tx_both_zones_capped(
+        self,
+    ):
+        """
+        Check validation and objective function value of "test_new_solar_generic_policy_emissions_cap_2zones_tx_both_zones_capped" example: the
+        "test_new_solar_carbon_cap_2zones_tx_both_zones_capped" example with its carbon cap and tracked imports expressed as
+        a 'max' generic policy over the projects' emissions and the
+        'import_emissions' compliance type on the lines and/or markets; the
+        objective is the same as the original's.
+        :return:
+        """
+        scenario_name = (
+            "test_new_solar_generic_policy_emissions_cap_2zones_tx_both_zones_capped"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_cap_factor_limits(self):
         """
         Check validation and objective function value of "test" example
@@ -2277,6 +2751,52 @@ class TestExamples(unittest.TestCase):
             scenario_name=scenario_name, skip_validation=True
         )
 
+    def test_example_ra_toolkit_monte_carlo_w_weather_dependent_outages(self):
+        """
+        Check validation and objective function values of
+        "ra_toolkit_monte_carlo_w_weather_dependent_outages" example: Gas's
+        independent availability derates are keyed by weather iteration as
+        well as availability iteration (see
+        tests/test_availability_iteration_examples.py for the proof that
+        each draw reads its own rows)
+        :return:
+        """
+        scenario_name = "ra_toolkit_monte_carlo_w_weather_dependent_outages"
+        self.validate_and_test_example_generic(
+            scenario_name=scenario_name, skip_validation=True
+        )
+
+    def test_example_ra_toolkit_monte_carlo_w_weather_dependent_reserves(self):
+        """
+        Check objective function values of
+        "ra_toolkit_monte_carlo_w_weather_dependent_reserves" example: the
+        RSG1 spinning reserve requirement is a by-timepoint MW profile keyed
+        by weather iteration (see
+        tests/test_reserve_requirement_weather_iteration_examples.py for the
+        proof that it matches its percent-of-load twin)
+        :return:
+        """
+        scenario_name = "ra_toolkit_monte_carlo_w_weather_dependent_reserves"
+        self.validate_and_test_example_generic(
+            scenario_name=scenario_name, skip_validation=True
+        )
+
+    def test_example_ra_toolkit_monte_carlo_w_weather_dependent_reserves_percent_twin(
+        self,
+    ):
+        """
+        Check objective function values of
+        "ra_toolkit_monte_carlo_w_weather_dependent_reserves_percent_twin"
+        example: the RSG1 spinning reserve requirement is 80% of load
+        :return:
+        """
+        scenario_name = (
+            "ra_toolkit_monte_carlo_w_weather_dependent_reserves_percent_twin"
+        )
+        self.validate_and_test_example_generic(
+            scenario_name=scenario_name, skip_validation=True
+        )
+
     def test_example_ra_toolkit_sync(self):
         """
         Check validation and objective function values of
@@ -2330,6 +2850,41 @@ class TestExamples(unittest.TestCase):
         :return:
         """
         scenario_name = "test_performance_standard_both"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_generic_policy_performance_standard(self):
+        """
+        Check validation and objective function value of
+        "test_generic_policy_performance_standard" example: the
+        "test_performance_standard" tCO2/MWh standard expressed as a 'max'
+        generic policy on emissions with the projects' output as the base;
+        the objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_generic_policy_performance_standard"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_generic_policy_performance_standard_power(self):
+        """
+        Check validation and objective function value of
+        "test_generic_policy_performance_standard_power" example: the
+        "test_performance_standard_power" tCO2/MW standard expressed as a
+        'max' generic policy on emissions with the projects' capacity as the
+        base; the objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_generic_policy_performance_standard_power"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_generic_policy_performance_standard_both(self):
+        """
+        Check validation and objective function value of
+        "test_generic_policy_performance_standard_both" example, the generic
+        policy twin of "test_performance_standard_both" (one policy per
+        standard); the objective is the same as the original's.
+        :return:
+        """
+        scenario_name = "test_generic_policy_performance_standard_both"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
     def test_test_new_instantaneous_penetration(self):
@@ -2388,6 +2943,52 @@ class TestExamples(unittest.TestCase):
         :return:
         """
         scenario_name = "2periods_new_build_2zones_loadcomponents"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req"
+        example: each zone's load-following up requirement is 15% of the
+        zone's whole load
+        :return:
+        """
+        scenario_name = "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req_by_load_component_twin(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req_by_load_component_twin"
+        example: the requirement is 15% of each of the zone's load components;
+        the zones have no load modifiers, so it shares its objective with the
+        whole-load-zone example
+        :return:
+        """
+        scenario_name = (
+            "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req"
+            "_by_load_component_twin"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req_one_load_component(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req_one_load_component"
+        example: the requirement is 15% of one of the zone's two load
+        components
+        :return:
+        """
+        scenario_name = (
+            "2periods_new_build_2zones_loadcomponents_w_lf_up_percent_req"
+            "_one_load_component"
+        )
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
     def test_example_2periods_nuclear_var_cost_by_timepoint_same(self):
@@ -2597,7 +3198,7 @@ class TestExamples(unittest.TestCase):
         "test_w_bt_hrz_avl" (same objective), with the days of month in the
         temporal structure, and Coal's balancing type - horizon derates on
         the built-in day balancing types: the weather-dependent derate as a
-        day-of-year row, the independent derate as a day-of-year row (with a
+        day-of-year row, the outage derate as a day-of-year row (with a
         different value) that the explicit 20200101 row overrides.
         :return:
         """
@@ -2608,7 +3209,7 @@ class TestExamples(unittest.TestCase):
         """
         Check validation and objective function value of
         "test_w_bt_hrz_avl_w_default_avl" example: as "test_w_bt_hrz_avl"
-        (same objective), with Coal's flat 0.95 timepoint independent derate
+        (same objective), with Coal's flat 0.95 timepoint outage derate
         given once as the project's default_exogenous_availability instead.
         :return:
         """
@@ -2686,6 +3287,72 @@ class TestExamples(unittest.TestCase):
         scenario_name = "dsm_examples"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_dsm_load_component_linked_w_lf_up_percent_req(self):
+        """
+        Check validation and objective function value of
+        "dsm_load_component_linked_w_lf_up_percent_req" example: the
+        load-following up requirement is 30% of the zone's whole load, net of
+        a load_component_modifier and a load_component_shift project
+        :return:
+        """
+        scenario_name = "dsm_load_component_linked_w_lf_up_percent_req"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_dsm_load_component_linked_w_lf_up_percent_req_by_load_component_twin(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "dsm_load_component_linked_w_lf_up_percent_req_by_load_component_twin"
+        example: the requirement is 30% of each of the zone's load components,
+        each net of the load modifier project linked to it; shares its
+        objective with the whole-load-zone example
+        :return:
+        """
+        scenario_name = (
+            "dsm_load_component_linked_w_lf_up_percent_req_by_load_component_twin"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_max_power_below_one(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_max_power_below_one" example: test_w_hydro with a hydro
+        max_power_fraction of 0.8, which also limits power output plus upward
+        reserves
+        :return:
+        """
+        scenario_name = "test_w_hydro_max_power_below_one"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_max_power_below_one_reserves_max_power_fraction_twin(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_max_power_below_one_reserves_max_power_fraction_twin"
+        example: a reserves_max_power_fraction equal to the max_power_fraction
+        (0.8) shares its objective with test_w_hydro_max_power_below_one
+        :return:
+        """
+        scenario_name = (
+            "test_w_hydro_max_power_below_one_reserves_max_power_fraction_twin"
+        )
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_test_w_hydro_reserves_to_available_capacity(self):
+        """
+        Check validation and objective function value of
+        "test_w_hydro_reserves_to_available_capacity" example: power output
+        is limited to 0.8 of the available capacity, but power output plus
+        upward reserves may reach the full available capacity
+        (reserves_max_power_fraction of 1); the reserve headroom binds, so
+        the objective improves over test_w_hydro_max_power_below_one
+        :return:
+        """
+        scenario_name = "test_w_hydro_reserves_to_available_capacity"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_w_hydro_ramp_limits(self):
         """
         Check validation and objective function value of
@@ -2702,6 +3369,18 @@ class TestExamples(unittest.TestCase):
         :return:
         """
         scenario_name = "2periods_new_build_generic_policy_recs"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_generic_policy_recs_w_gas_cap(self):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_generic_policy_recs_w_gas_cap" example, which
+        adds a 'max' generic policy capping the gas projects' generation to
+        the "2periods_new_build_generic_policy_recs" example (the cap binds
+        in both periods)
+        :return:
+        """
+        scenario_name = "2periods_new_build_generic_policy_recs_w_gas_cap"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
     def validate_and_test_example_expecting_year_horizon_span_warning(
@@ -3269,6 +3948,50 @@ class TestExamples(unittest.TestCase):
                 f"{os.path.join(EXAMPLES_DIRECTORY, 'ra_toolkit_sync_temporal_structure_overwrite', 'temporal_structure_overwrite.csv')}",
             ],
         )
+
+    def test_example_hydro_budget_year_horizon_w_sampled_days(self):
+        """
+        Check validation and objective function value of
+        "hydro_budget_year_horizon_w_sampled_days" example: a yearly hydro
+        budget horizon spanning a peak day of weight 1 and a median day of
+        weight 364
+        :return:
+        """
+        scenario_name = "hydro_budget_year_horizon_w_sampled_days"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_hydro_budget_year_horizon_w_sampled_days_expanded_twin(self):
+        """
+        Check validation and objective function value of
+        "hydro_budget_year_horizon_w_sampled_days_expanded_twin" example: the same
+        year as 365 explicit days; shares its objective with the compact
+        example because the hydro budget weights timepoints
+        :return:
+        """
+        scenario_name = "hydro_budget_year_horizon_w_sampled_days_expanded_twin"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_stor_year_horizon_w_sampled_days(self):
+        """
+        Check validation and objective function value of
+        "stor_year_horizon_w_sampled_days" example: a battery balanced over a
+        yearly horizon spanning a peak day of weight 1 and a median day of
+        weight 364
+        :return:
+        """
+        scenario_name = "stor_year_horizon_w_sampled_days"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_stor_year_horizon_w_sampled_days_expanded_twin(self):
+        """
+        Check validation and objective function value of
+        "stor_year_horizon_w_sampled_days_expanded_twin" example: the same year
+        as 365 explicit days; shares its objective with the compact example
+        because the storage type repeats the median-day sample
+        :return:
+        """
+        scenario_name = "stor_year_horizon_w_sampled_days_expanded_twin"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
 
     @classmethod
     def tearDownClass(cls):

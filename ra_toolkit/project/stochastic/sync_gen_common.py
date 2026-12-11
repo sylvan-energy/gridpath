@@ -23,6 +23,53 @@ from ra_toolkit.project.stochastic.iterations import create_iterations_csv
 from db.common_functions import connect_to_database
 
 
+def check_units_have_data(
+    conn,
+    raw_data_table_name,
+    raw_data_units_table_name,
+    allow_projects_without_data,
+):
+    """
+    :param conn: database connection
+    :param raw_data_table_name: the unit-level profile table
+    :param raw_data_units_table_name: the unit-to-project mapping table
+    :param allow_projects_without_data: if True, projects none of whose
+        units has data are not reported
+
+    Raise an error listing the units in *raw_data_units_table_name* that have
+    no rows in *raw_data_table_name*. A project's profile is the weighted sum
+    of its units' values, so a unit without data would otherwise silently
+    understate the project's profile (or leave it empty).
+    """
+    project_filter = (
+        f"""AND project IN (
+            SELECT DISTINCT project FROM {raw_data_units_table_name}
+            WHERE unit IN (SELECT DISTINCT unit FROM {raw_data_table_name})
+        )"""
+        if allow_projects_without_data
+        else ""
+    )
+    missing = conn.execute(f"""
+        SELECT project, unit
+        FROM {raw_data_units_table_name}
+        WHERE unit NOT IN (SELECT DISTINCT unit FROM {raw_data_table_name})
+        {project_filter}
+        ORDER BY project, unit;
+        """).fetchall()
+    if missing:
+        listed = ", ".join(f"{unit} (project {project})" for project, unit in missing)
+        allowed = (
+            " Projects none of whose units has data are allowed."
+            if allow_projects_without_data
+            else ""
+        )
+        raise ValueError(
+            f"No {raw_data_table_name} data for {len(missing)} unit(s) in "
+            f"{raw_data_units_table_name}: {listed}. Every unit of a project "
+            f"needs data.{allowed}"
+        )
+
+
 def get_sync_project_pool_and_make_profile_csvs(
     db_path,
     param_name,
@@ -40,17 +87,30 @@ def get_sync_project_pool_and_make_profile_csvs(
     n_parallel_projects,
     print_default_values,
     default_value,
+    allow_projects_without_data=False,
 ):
-
+    """
+    :param allow_projects_without_data: if True, projects none of whose units
+        has data are allowed (e.g., no weather derate means a derate of 1);
+        a unit without data in a project whose other units have data is
+        always an error
+    """
     conn = connect_to_database(db_path=db_path)
-    c = conn.cursor()
-
-    projects = [
-        prj[0]
-        for prj in c.execute(
-            f"SELECT DISTINCT project FROM {raw_data_units_table_name};"
-        ).fetchall()
-    ]
+    try:
+        check_units_have_data(
+            conn=conn,
+            raw_data_table_name=raw_data_table_name,
+            raw_data_units_table_name=raw_data_units_table_name,
+            allow_projects_without_data=allow_projects_without_data,
+        )
+        projects = [
+            prj[0]
+            for prj in conn.execute(
+                f"SELECT DISTINCT project FROM {raw_data_units_table_name};"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
 
     pool_data = tuple(
         [
@@ -82,8 +142,6 @@ def get_sync_project_pool_and_make_profile_csvs(
     pool.map(create_project_profile_csv_pool, pool_data)
     pool.close()
     pool.join()
-
-    conn.close()
 
 
 def create_project_profile_csv(
