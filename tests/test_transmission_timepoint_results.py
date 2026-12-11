@@ -272,6 +272,64 @@ class TestTransmissionTimepointResults(unittest.TestCase):
             ],
         )
 
+    def test_imports_exports_aggregation(self):
+        """
+        Each zone's imports and exports equal the weighted flows into and
+        out of it.
+        """
+        agg = self.query(
+            """
+            SELECT load_zone, period, imports, exports
+            FROM results_transmission_imports_exports_agg
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(HURDLE_RATES,),
+        ).set_index(["load_zone", "period"])
+        tx_tmp = self.query(
+            """
+            SELECT load_zone_from, load_zone_to, period,
+            transmission_flow_mw * timepoint_weight
+                * number_of_hours_in_timepoint AS flow_mwh
+            FROM results_transmission_timepoint
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?
+            """,
+            params=(HURDLE_RATES,),
+        )
+        positive = tx_tmp["flow_mwh"].clip(lower=0)
+        negative = (-tx_tmp["flow_mwh"]).clip(lower=0)
+        expected = (
+            pd.concat(
+                [
+                    pd.DataFrame(
+                        {
+                            "load_zone": tx_tmp["load_zone_to"],
+                            "period": tx_tmp["period"],
+                            "imports": positive,
+                            "exports": negative,
+                        }
+                    ),
+                    pd.DataFrame(
+                        {
+                            "load_zone": tx_tmp["load_zone_from"],
+                            "period": tx_tmp["period"],
+                            "imports": negative,
+                            "exports": positive,
+                        }
+                    ),
+                ]
+            )
+            .groupby(["load_zone", "period"])
+            .sum()
+        )
+
+        self.assertEqual(set(agg.index), set(expected.index))
+        self.assertGreater(expected["imports"].sum(), 0)
+        for idx in expected.index:
+            for c in ["imports", "exports"]:
+                self.assertAlmostEqual(agg.loc[idx, c], expected.loc[idx, c], places=6)
+
     def test_transmission_target_energy_is_exported_and_imported(self):
         """
         The lines' transmission target energy summed by zone equals each

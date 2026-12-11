@@ -7952,7 +7952,8 @@ CREATE TABLE results_project_costs_capacity_agg
     fraction_of_hours_in_subproblem FLOAT,
     capacity_cost                   FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 -- Operational Costs - Aggregated
@@ -7974,7 +7975,8 @@ CREATE TABLE results_project_costs_operations_agg
     startup_cost           FLOAT,
     shutdown_cost          FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 DROP TABLE IF EXISTS results_project_fuel_burn;
@@ -8135,7 +8137,8 @@ CREATE TABLE results_transmission_costs_capacity_agg
     fraction_of_hours_in_subproblem FLOAT,
     capacity_cost                   FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 DROP TABLE IF EXISTS results_transmission_timepoint;
@@ -8207,7 +8210,8 @@ CREATE TABLE results_transmission_hurdle_costs_agg
     spinup_or_lookahead    INTEGER,
     tx_hurdle_cost         FLOAT,
     PRIMARY KEY (scenario_id, load_zone, period, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 -- Transmission Costs - Aggregated
 DROP TABLE IF EXISTS results_transmission_hurdle_costs_by_timepoint_agg;
@@ -8224,7 +8228,8 @@ CREATE TABLE results_transmission_hurdle_costs_by_timepoint_agg
     spinup_or_lookahead         INTEGER,
     tx_hurdle_cost_by_timepoint FLOAT,
     PRIMARY KEY (scenario_id, load_zone, timepoint, weather_iteration,
-                 hydro_iteration, subproblem_id, stage_id, spinup_or_lookahead)
+                 hydro_iteration, availability_iteration, subproblem_id,
+                 stage_id, spinup_or_lookahead)
 );
 
 
@@ -10628,6 +10633,9 @@ FROM (SELECT scenario_id,
 DROP VIEW IF EXISTS results_costs_by_period_load_zone;
 CREATE VIEW results_costs_by_period_load_zone AS
 SELECT a.scenario_id,
+       a.weather_iteration,
+       a.hydro_iteration,
+       a.availability_iteration,
        a.subproblem_id,
        a.stage_id,
        a.period,
@@ -10645,6 +10653,9 @@ FROM results_project_costs_capacity_agg AS a
          LEFT JOIN
      results_project_costs_operations_agg as b
      ON (a.scenario_id = b.scenario_id
+         AND a.weather_iteration = b.weather_iteration
+         AND a.hydro_iteration = b.hydro_iteration
+         AND a.availability_iteration = b.availability_iteration
          AND a.subproblem_id = b.subproblem_id
          AND a.stage_id = b.stage_id
          AND a.period = b.period
@@ -10658,12 +10669,18 @@ FROM results_project_costs_capacity_agg AS a
      (SELECT scenario_id,
              load_zone,
              period,
+             weather_iteration,
+             hydro_iteration,
+             availability_iteration,
              subproblem_id,
              stage_id,
              spinup_or_lookahead,
              capacity_cost AS tx_capacity_cost
       FROM results_transmission_costs_capacity_agg) AS c
      ON (a.scenario_id = c.scenario_id
+         AND a.weather_iteration = c.weather_iteration
+         AND a.hydro_iteration = c.hydro_iteration
+         AND a.availability_iteration = c.availability_iteration
          AND a.subproblem_id = c.subproblem_id
          AND a.stage_id = c.stage_id
          AND a.period = c.period
@@ -10675,6 +10692,9 @@ FROM results_project_costs_capacity_agg AS a
          LEFT JOIN
      results_transmission_hurdle_costs_agg as d
      ON (a.scenario_id = d.scenario_id
+         AND a.weather_iteration = d.weather_iteration
+         AND a.hydro_iteration = d.hydro_iteration
+         AND a.availability_iteration = d.availability_iteration
          AND a.subproblem_id = d.subproblem_id
          AND a.stage_id = d.stage_id
          AND a.period = d.period
@@ -10689,6 +10709,9 @@ FROM results_project_costs_capacity_agg AS a
 DROP VIEW IF EXISTS results_costs_by_period;
 CREATE VIEW results_costs_by_period AS
 SELECT a.scenario_id,
+       a.weather_iteration,
+       a.hydro_iteration,
+       a.availability_iteration,
        a.subproblem_id,
        a.stage_id,
        a.period,
@@ -10702,6 +10725,9 @@ SELECT a.scenario_id,
        tx_hurdle_cost,
        deliverable_capacity_cost
 FROM (SELECT scenario_id,
+             weather_iteration,
+             hydro_iteration,
+             availability_iteration,
              subproblem_id,
              stage_id,
              period,
@@ -10714,12 +10740,16 @@ FROM (SELECT scenario_id,
              SUM(tx_capacity_cost) AS tx_capacity_cost,
              SUM(tx_hurdle_cost)   AS tx_hurdle_cost
       FROM results_costs_by_period_load_zone
-      GROUP BY scenario_id, subproblem_id, stage_id, period,
+      GROUP BY scenario_id, weather_iteration, hydro_iteration,
+               availability_iteration, subproblem_id, stage_id, period,
                spinup_or_lookahead) AS a
 
          LEFT JOIN
      results_project_deliverability_groups_agg as b
      ON (a.scenario_id = b.scenario_id
+         AND a.weather_iteration = b.weather_iteration
+         AND a.hydro_iteration = b.hydro_iteration
+         AND a.availability_iteration = b.availability_iteration
          AND a.subproblem_id = b.subproblem_id
          AND a.stage_id = b.stage_id
          AND a.period = b.period
