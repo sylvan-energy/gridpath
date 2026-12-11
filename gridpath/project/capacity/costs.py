@@ -338,3 +338,28 @@ def process_results(db, c, scenario_id, subscenarios, quiet):
     spin_on_database_lock(
         conn=db, cursor=c, sql=agg_sql, data=(scenario_id,), many=False
     )
+
+    # Update the capacity cost removing the fraction attributable to the
+    # spinup and lookahead hours
+    update_sql = """
+        UPDATE results_project_period
+        SET capacity_cost_wo_spinup_or_lookahead = capacity_cost * (
+            SELECT fraction_of_hours_in_subproblem
+            FROM spinup_or_lookahead_ratios
+            WHERE spinup_or_lookahead = 0
+            AND results_project_period.scenario_id =
+            spinup_or_lookahead_ratios.scenario_id
+            AND results_project_period.subproblem_id =
+            spinup_or_lookahead_ratios.subproblem_id
+            AND results_project_period.stage_id =
+            spinup_or_lookahead_ratios.stage_id
+            AND results_project_period.period =
+            spinup_or_lookahead_ratios.period
+        )
+        WHERE scenario_id = ?
+        ;
+    """
+
+    spin_on_database_lock(
+        conn=db, cursor=c, sql=update_sql, data=(scenario_id,), many=False
+    )
