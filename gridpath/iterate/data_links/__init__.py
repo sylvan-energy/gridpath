@@ -69,6 +69,25 @@ target is run rather than its scenario definition:
   nothing for the target to do (e.g. no unserved-energy conditions to
   re-run).
 
+A link module may also define an optional *get_reuse_key()* function::
+
+    def get_reuse_key(
+        conn, target_base_scenario_name, target_current_overrides, params
+    ):
+        ...
+        return hashable_value
+
+It tells the orchestrator when two targets would get the same result from
+the same source run: if the link was already applied after this run with
+equal params and an equal reuse key, the orchestrator hands the earlier
+return value to the new target instead of calling apply() again. Define it
+when apply()'s result depends on the target only through something small
+and nameable (e.g. the capacity links' base subscenario), so that one link
+feeding many steps -- a capacity-expansion run feeding the production cost
+runs of every study year -- creates one subscenario rather than an
+identical copy per step. Links without the function are applied once per
+target, as are links that return a reserved key.
+
 To add a new link type, add a module here implementing apply() and reference
 its module name as the "type" of a data link in the iterate config file.
 """

@@ -190,9 +190,18 @@ def load_config_into_db(conn, config, overwrite=False):
                 ),
             ),
         )
-        for data_link_order, data_link in enumerate(
-            step.get("data_links", []), start=1
-        ):
+        # A data link with a list of target steps is stored as one row per
+        # target, in the order given
+        expanded_data_links = [
+            dict(data_link, to_step=to_step)
+            for data_link in step.get("data_links", [])
+            for to_step in (
+                data_link["to_step"]
+                if isinstance(data_link["to_step"], list)
+                else [data_link["to_step"]]
+            )
+        ]
+        for data_link_order, data_link in enumerate(expanded_data_links, start=1):
             c.execute(
                 """
                 INSERT INTO iterate_config_data_links

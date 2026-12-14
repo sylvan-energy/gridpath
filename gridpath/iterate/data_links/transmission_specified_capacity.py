@@ -83,6 +83,46 @@ RESULT_COLUMNS = ["min_mw", "max_mw"]
 CARRIED_OVER_COLUMNS = ["fixed_cost_per_mw_yr"]
 
 
+def get_base_subscenario_id(
+    conn, target_base_scenario_name, target_current_overrides, params
+):
+    """
+    :return: the ID of the subscenario whose rows the results are laid over
+        (None for no base rows): by default the one the target is currently
+        using -- the override from an earlier cycle if any, otherwise the
+        target base scenario's
+    """
+    if params.get("no_base_overlay", False):
+        return None
+    if "base_transmission_specified_capacity_scenario_id" in params:
+        return params["base_transmission_specified_capacity_scenario_id"]
+    if "transmission_specified_capacity_scenario_id" in target_current_overrides:
+        return target_current_overrides["transmission_specified_capacity_scenario_id"]
+
+    return get_scenario_row(conn=conn, scenario_name=target_base_scenario_name)[
+        "transmission_specified_capacity_scenario_id"
+    ]
+
+
+def get_reuse_key(conn, target_base_scenario_name, target_current_overrides, params):
+    """
+    :return: what, besides the source run and the params, this link's
+        result depends on for a given target: the base subscenario
+
+    Lets the orchestrator reuse one new subscenario for every target step
+    with the same base subscenario (see the *get_reuse_key* contract in
+    :mod:`gridpath.iterate.data_links`) -- e.g. one capacity subscenario
+    for the production cost runs of every study year, rather than an
+    identical copy per year.
+    """
+    return get_base_subscenario_id(
+        conn=conn,
+        target_base_scenario_name=target_base_scenario_name,
+        target_current_overrides=target_current_overrides,
+        params=params,
+    )
+
+
 def apply(
     conn,
     source_scenario_id,
@@ -101,22 +141,12 @@ def apply(
     """
     c = conn.cursor()
 
-    # Determine the base subscenario to overlay results onto; by default,
-    # the one the target is currently using (the override from an earlier
-    # cycle if any, otherwise the base scenario's)
-    if params.get("no_base_overlay", False):
-        base_subscenario_id = None
-    elif "base_transmission_specified_capacity_scenario_id" in params:
-        base_subscenario_id = params["base_transmission_specified_capacity_scenario_id"]
-    elif "transmission_specified_capacity_scenario_id" in target_current_overrides:
-        base_subscenario_id = target_current_overrides[
-            "transmission_specified_capacity_scenario_id"
-        ]
-    else:
-        target_row = get_scenario_row(
-            conn=conn, scenario_name=target_base_scenario_name
-        )
-        base_subscenario_id = target_row["transmission_specified_capacity_scenario_id"]
+    base_subscenario_id = get_base_subscenario_id(
+        conn=conn,
+        target_base_scenario_name=target_base_scenario_name,
+        target_current_overrides=target_current_overrides,
+        params=params,
+    )
 
     # Get the source scenario's transmission capacity results;
     # MIN(min_mw)/MAX(max_mw) aggregate across iterations/subproblems/

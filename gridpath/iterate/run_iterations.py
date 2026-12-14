@@ -104,7 +104,9 @@ Configuration keys:
   that serves as the template — it is never run or modified itself), and a
   list of *data_links*. Each data link has a *type* (the name of a module in
   :mod:`gridpath.iterate.data_links`), a *to_step* (the name of the step
-  whose next run receives the data), and optional link-specific *params*.
+  whose next run receives the data, or a list of step names to feed several
+  steps, e.g. the production cost runs of several study years), and
+  optional link-specific *params*.
 * *convergence*: optional; a list of *criteria*, each with a *type* (the
   name of a module in :mod:`gridpath.iterate.convergence`), the *step*
   whose successive results to compare, and optional criterion-specific
@@ -374,6 +376,76 @@ def route_data_link_return(
     if link_e2e_arguments is not None:
         pending_e2e_arguments[to_step][data_link_type] = link_e2e_arguments
     pending_overrides[to_step].update(returned)
+
+
+def apply_data_link(
+    conn,
+    module,
+    data_link,
+    reusable_results,
+    source_scenario_id,
+    source_scenario_name,
+    target_base_scenario_name,
+    target_current_overrides,
+    run_name,
+    cycle,
+    quiet,
+):
+    """
+    :param module: the data link's module
+    :param data_link: the data link's configuration dictionary
+    :param reusable_results: dictionary of the results of the reusable
+        links applied so far after this run of the source step, by (link
+        type, params, reuse key); updated here
+    :return: the dictionary the link's apply() returned, or the one it
+        returned earlier for a target with the same reuse key
+
+    Apply a data link to one target step. If the link module defines
+    get_reuse_key() (see gridpath.iterate.data_links) and the link was
+    already applied after this source run with equal params and an equal
+    reuse key, the earlier result is reused rather than calling apply()
+    again -- so, e.g., a capacity-expansion run feeding many production
+    cost steps creates one capacity subscenario, not a copy per step.
+    Results containing a reserved key are never reused.
+    """
+    params = data_link.get("params", {})
+    apply_arguments = dict(
+        conn=conn,
+        target_base_scenario_name=target_base_scenario_name,
+        target_current_overrides=target_current_overrides,
+        params=params,
+    )
+
+    cache_key = None
+    if hasattr(module, "get_reuse_key"):
+        cache_key = (
+            data_link["type"],
+            json.dumps(params, sort_keys=True),
+            module.get_reuse_key(**apply_arguments),
+        )
+        if cache_key in reusable_results:
+            if not quiet:
+                print(
+                    "......same result as for an earlier target step; "
+                    "reusing {}".format(reusable_results[cache_key])
+                )
+            return dict(reusable_results[cache_key])
+
+    returned = module.apply(
+        source_scenario_id=source_scenario_id,
+        source_scenario_name=source_scenario_name,
+        run_name=run_name,
+        cycle=cycle,
+        quiet=quiet,
+        **apply_arguments,
+    )
+
+    if cache_key is not None and not any(
+        key in returned for key in (E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY)
+    ):
+        reusable_results[cache_key] = dict(returned)
+
+    return returned
 
 
 def run_step_e2e(db_path, scenario_name, config, step, data_link_arguments, quiet):
@@ -703,7 +775,11 @@ def main(args=None):
                 },
             )
 
-            # Apply this step's data links to build the target steps' inputs
+            # Apply this step's data links to build the target steps' inputs.
+            # Results of links that define get_reuse_key() are kept for
+            # this run of the step, so that targets for which the link
+            # would produce the same thing share one result
+            reusable_results = {}
             for data_link in step.get("data_links", []):
                 if not quiet:
                     print(
@@ -716,8 +792,11 @@ def main(args=None):
                     s for s in steps if s["name"] == data_link["to_step"]
                 )
                 conn = connect_to_database(db_path=db_path)
-                overrides = data_link_modules[data_link["type"]].apply(
+                overrides = apply_data_link(
                     conn=conn,
+                    module=data_link_modules[data_link["type"]],
+                    data_link=data_link,
+                    reusable_results=reusable_results,
                     source_scenario_id=scenario_id,
                     source_scenario_name=variant_name,
                     target_base_scenario_name=target_step["base_scenario"],
@@ -726,7 +805,6 @@ def main(args=None):
                     ),
                     run_name=run_name,
                     cycle=cycle,
-                    params=data_link.get("params", {}),
                     quiet=quiet,
                 )
                 conn.commit()

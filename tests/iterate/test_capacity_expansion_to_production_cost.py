@@ -48,6 +48,7 @@ DB_TEMPLATE_ENV_VAR = "GRIDPATH_TEST_EXAMPLES_DB_TEMPLATE"
 
 CAPACITY_EXPANSION_EXAMPLE = "2periods_new_build"
 PRODUCTION_COST_BASE = "2periods_new_build_as_production_cost"
+SECOND_PRODUCTION_COST_BASE = "2periods_new_build_as_production_cost_2"
 # Not used by the examples
 FIXED_PORTFOLIO_ID = 9001
 WILDCARD_CAPACITY_ID = 9002
@@ -182,6 +183,15 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
                 "project_specified_capacity_scenario_id": WILDCARD_CAPACITY_ID,
             },
         )
+        # A second production cost base, fed by the same link (as the
+        # production cost runs of several study years would be)
+        create_scenario_variant(
+            conn=conn,
+            base_scenario_name=PRODUCTION_COST_BASE,
+            variant_scenario_name=SECOND_PRODUCTION_COST_BASE,
+            variant_description="Second target of the same link.",
+            column_overrides={},
+        )
         conn.close()
 
         cls.run_name = "capex_to_pcm"
@@ -203,7 +213,10 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
                             "data_links": [
                                 {
                                     "type": "project_specified_capacity",
-                                    "to_step": "production_cost",
+                                    "to_step": [
+                                        "production_cost",
+                                        "production_cost_2",
+                                    ],
                                     "params": {},
                                 }
                             ],
@@ -211,6 +224,11 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
                         {
                             "name": "production_cost",
                             "base_scenario": PRODUCTION_COST_BASE,
+                            "data_links": [],
+                        },
+                        {
+                            "name": "production_cost_2",
+                            "base_scenario": SECOND_PRODUCTION_COST_BASE,
                             "data_links": [],
                         },
                     ],
@@ -256,7 +274,7 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
 
     def test_both_scenarios_ran_once(self):
         self.assertEqual(self.cycles_run, 1)
-        for step in ["capacity_expansion", "production_cost"]:
+        for step in ["capacity_expansion", "production_cost", "production_cost_2"]:
             self.assertEqual(len(self.history[step]), 1)
         self.assertEqual(
             self.query(
@@ -346,13 +364,36 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
         self.assertGreater(sum(capex_costs), 0)
         self.assertAlmostEqual(sum(pcm_costs) / sum(capex_costs), 1.0, places=6)
 
+    def test_one_capacity_subscenario_for_both_production_cost_steps(self):
+        pcm_2_id = self.history["production_cost_2"][-1]["scenario_id"]
+        capacity_ids = self.query(
+            "SELECT DISTINCT project_specified_capacity_scenario_id "
+            "FROM scenarios WHERE scenario_id IN (?, ?);",
+            (self.pcm_id, pcm_2_id),
+        )
+        self.assertEqual(len(capacity_ids), 1)
+        self.assertNotEqual(capacity_ids[0][0], WILDCARD_CAPACITY_ID)
+        # ... and it is the only one the run created
+        self.assertEqual(
+            self.query(
+                "SELECT COUNT(*) FROM subscenarios_project_specified_capacity "
+                "WHERE name LIKE ?;",
+                (self.run_name + "_cycle%",),
+            ),
+            [(1,)],
+        )
+        # Same inputs, so the same solution
+        self.assertEqual(
+            self.get_capacities(pcm_2_id), self.get_capacities(self.pcm_id)
+        )
+
     def test_iteration_log_written(self):
         log_path = os.path.join(
             self.tmp_dir.name, "{}_iteration_log.csv".format(self.run_name)
         )
         with open(log_path, "r") as f:
             lines = f.read().splitlines()
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
 
 
 if __name__ == "__main__":

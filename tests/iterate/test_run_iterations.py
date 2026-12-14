@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
 from gridpath.iterate.run_iterations import (
+    apply_data_link,
     append_to_iteration_log,
     check_convergence,
     load_config,
@@ -347,6 +348,89 @@ class TestIterationLog(unittest.TestCase):
         self.assertEqual(rows[0]["cycle"], "1")
         self.assertEqual(rows[1]["cycle"], "2")
         self.assertEqual(rows[1]["run_name"], "loop")
+
+
+class TestApplyDataLink(unittest.TestCase):
+    """
+    apply_data_link(): a link that defines get_reuse_key() is applied once
+    for the targets that share a reuse key (and params).
+    """
+
+    def setUp(self):
+        self.calls = []
+
+        def apply(target_base_scenario_name, params, **kwargs):
+            self.calls.append(target_base_scenario_name)
+            if params.get("skip"):
+                return {SKIP_NEXT_RUN_KEY: True}
+            return {"some_scenario_id": 100 + len(self.calls)}
+
+        self.reusable_module = SimpleNamespace(
+            apply=apply,
+            # Targets named alike share a result
+            get_reuse_key=lambda target_base_scenario_name, **kwargs: (
+                target_base_scenario_name[:3]
+            ),
+        )
+        self.plain_module = SimpleNamespace(apply=apply)
+        self.reusable_results = {}
+
+    def apply_link(self, module, target, params=None):
+        data_link = {"type": "some_link", "to_step": target}
+        if params is not None:
+            data_link["params"] = params
+        return apply_data_link(
+            conn=None,
+            module=module,
+            data_link=data_link,
+            reusable_results=self.reusable_results,
+            source_scenario_id=1,
+            source_scenario_name="source",
+            target_base_scenario_name=target,
+            target_current_overrides={},
+            run_name="testrun",
+            cycle=1,
+            quiet=True,
+        )
+
+    def test_result_reused_for_equal_reuse_key(self):
+        first = self.apply_link(self.reusable_module, "pcm_2030")
+        second = self.apply_link(self.reusable_module, "pcm_2031")
+        self.assertEqual(second, first)
+        self.assertEqual(self.calls, ["pcm_2030"])
+        # The reused result is a copy
+        self.assertIsNot(second, first)
+
+    def test_not_reused_for_different_reuse_key_or_params(self):
+        first = self.apply_link(self.reusable_module, "pcm_2030")
+        other_key = self.apply_link(self.reusable_module, "ra_2030")
+        other_params = self.apply_link(
+            self.reusable_module, "pcm_2031", params={"capacity_types": ["x"]}
+        )
+        self.assertEqual(
+            len(
+                {
+                    first["some_scenario_id"],
+                    other_key["some_scenario_id"],
+                    other_params["some_scenario_id"],
+                }
+            ),
+            3,
+        )
+        self.assertEqual(self.calls, ["pcm_2030", "ra_2030", "pcm_2031"])
+
+    def test_module_without_reuse_key_applied_per_target(self):
+        self.apply_link(self.plain_module, "pcm_2030")
+        self.apply_link(self.plain_module, "pcm_2031")
+        self.assertEqual(self.calls, ["pcm_2030", "pcm_2031"])
+
+    def test_reserved_key_results_not_reused(self):
+        for target in ["pcm_2030", "pcm_2031"]:
+            self.assertEqual(
+                self.apply_link(self.reusable_module, target, params={"skip": True}),
+                {SKIP_NEXT_RUN_KEY: True},
+            )
+        self.assertEqual(self.calls, ["pcm_2030", "pcm_2031"])
 
 
 if __name__ == "__main__":

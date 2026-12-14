@@ -98,6 +98,53 @@ class TestIterateConfigsInDb(unittest.TestCase):
         )
         bare_conn.close()
 
+    def test_to_step_list_stored_as_one_link_per_target(self):
+        config = {
+            "run_name": "one_to_many",
+            "max_cycles": 1,
+            "e2e_arguments": [],
+            "convergence": {"require_all": True, "criteria": []},
+            "steps": [
+                {
+                    "name": "capex",
+                    "base_scenario": "capex_base",
+                    "data_links": [
+                        {
+                            "type": "project_specified_capacity",
+                            "to_step": ["pcm_2030", "pcm_2031"],
+                            "params": {"capacity_types": ["gen_new_lin"]},
+                        },
+                        {"type": "transmission_specified_capacity", "to_step": "ra"},
+                    ],
+                },
+                {"name": "pcm_2030", "base_scenario": "pcm_2030_base"},
+                {"name": "pcm_2031", "base_scenario": "pcm_2031_base"},
+                {"name": "ra", "base_scenario": "ra_base"},
+            ],
+        }
+        load_config_into_db(conn=self.conn, config=config)
+        read_back = read_config_from_db(conn=self.conn, config_name="one_to_many")
+        self.assertEqual(
+            read_back["steps"][0]["data_links"],
+            [
+                {
+                    "type": "project_specified_capacity",
+                    "to_step": "pcm_2030",
+                    "params": {"capacity_types": ["gen_new_lin"]},
+                },
+                {
+                    "type": "project_specified_capacity",
+                    "to_step": "pcm_2031",
+                    "params": {"capacity_types": ["gen_new_lin"]},
+                },
+                {
+                    "type": "transmission_specified_capacity",
+                    "to_step": "ra",
+                    "params": {},
+                },
+            ],
+        )
+
     def test_round_trip(self):
         load_config_into_db(conn=self.conn, config=FULL_CONFIG)
         read_back = read_config_from_db(conn=self.conn, config_name="test_loop")
