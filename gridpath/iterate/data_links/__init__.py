@@ -88,6 +88,14 @@ runs of every study year -- creates one subscenario rather than an
 identical copy per step. Links without the function are applied once per
 target, as are links that return a reserved key.
 
+A link module that creates subscenarios should also define an optional
+*delete_run_subscenarios(conn, run_name)* function that deletes the ones it
+created in earlier runs of the config and that no scenario uses any more
+(name the subscenarios with
+gridpath.iterate.common_functions.get_run_subscenario_name and use
+delete_unused_run_subscenarios). The orchestrator calls it when a config is
+re-run with --overwrite, so that re-runs do not pile up subscenarios.
+
 To add a new link type, add a module here implementing apply() and reference
 its module name as the "type" of a data link in the iterate config file.
 """

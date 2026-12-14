@@ -20,6 +20,7 @@ link and convergence modules.
 
 from importlib import import_module
 import os
+import re
 
 from db.utilities.scenario import (
     check_if_scenario_name_exists,
@@ -145,6 +146,95 @@ def create_subscenario(conn, subscenario_table, name, description):
     )
 
     return c.lastrowid
+
+
+def get_variant_scenario_name(base_scenario_name, run_name, cycle):
+    """
+    :return: the name of the scenario a step runs in a cycle: its base
+        scenario's name, the run name, and the cycle number
+    """
+    return "{}_{}_c{}".format(base_scenario_name, run_name, cycle)
+
+
+def get_run_subscenario_name(run_name, cycle, source_scenario_name):
+    """
+    :return: the name data links give the subscenarios they create, which
+        identifies the run that created them (see
+        delete_unused_run_subscenarios)
+    """
+    return "{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name)
+
+
+def delete_run_scenarios(conn, run_name, base_scenario_names):
+    """
+    :param conn: the database connection object
+    :param run_name: str; the iterate run's name
+    :param base_scenario_names: list of str; the base scenarios of the
+        run's steps
+    :return: list of the names of the deleted scenarios
+
+    Delete the scenarios (with their results) that earlier runs of this
+    iterate config created from the base scenarios, for every cycle: the
+    ones named as get_variant_scenario_name names them.
+    """
+    deleted = []
+    for base_scenario_name in base_scenario_names:
+        pattern = re.compile(
+            r"^{}_c\d+$".format(re.escape("{}_{}".format(base_scenario_name, run_name)))
+        )
+        for scenario_id, scenario_name in conn.execute(
+            "SELECT scenario_id, scenario_name FROM scenarios;"
+        ).fetchall():
+            if pattern.match(scenario_name) and scenario_name not in deleted:
+                delete_scenario(conn=conn, scenario_id=scenario_id)
+                deleted.append(scenario_name)
+    conn.commit()
+
+    return deleted
+
+
+def delete_unused_run_subscenarios(
+    conn, run_name, subscenario_table, input_tables, scenarios_column
+):
+    """
+    :param conn: the database connection object
+    :param run_name: str; the iterate run's name
+    :param subscenario_table: str; the subscenarios_* table
+    :param input_tables: list of str; the inputs_* tables holding the
+        subscenarios' data
+    :param scenarios_column: str; the subscenario ID column, which has the
+        same name in the scenarios table and in the tables above
+    :return: list of the deleted subscenario IDs
+
+    Delete the subscenarios that data links created in earlier runs of this
+    iterate config -- those named as get_run_subscenario_name names them --
+    and that NO scenario uses any more. Call after the run's scenarios have
+    been deleted (delete_run_scenarios); a subscenario that some other
+    scenario was pointed at in the meantime is left alone.
+    """
+    pattern = re.compile(r"^{}_cycle\d+_from_".format(re.escape(run_name)))
+    c = conn.cursor()
+    deleted = []
+    for subscenario_id, name in c.execute(
+        "SELECT {}, name FROM {};".format(scenarios_column, subscenario_table)
+    ).fetchall():
+        if name is None or not pattern.match(name):
+            continue
+        in_use = c.execute(
+            "SELECT COUNT(*) FROM scenarios WHERE {} = ?;".format(scenarios_column),
+            (subscenario_id,),
+        ).fetchone()[0]
+        if in_use:
+            continue
+        for table in list(input_tables) + [subscenario_table]:
+            c.execute(
+                "DELETE FROM {} WHERE {} = ?;".format(table, scenarios_column),
+                (subscenario_id,),
+            )
+        deleted.append(subscenario_id)
+    conn.commit()
+
+    return deleted
 
 
 def get_period_map(params):

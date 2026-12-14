@@ -133,8 +133,19 @@ each cycle; run-to-run criteria need a step to have run twice, while
 single-run threshold criteria (e.g. unserved energy below a limit) can
 stop the iteration after the first cycle.
 
-A summary of the runs is appended to <run_name>_iteration_log.csv next to
-the database file.
+A summary of the run's steps is written to <run_name>_iteration_log.csv next
+to the database file, replacing the log of an earlier run of the config.
+
+Re-running a config: the scenarios of an earlier run are still in the
+database, so the run stops unless --overwrite is given. With --overwrite,
+the earlier runs' scenarios (every cycle's, with their results) and the
+subscenarios their data links created are deleted first; a link-created
+subscenario that some other scenario uses is kept.
+
+The iteration stops with an error when a step's end-to-end run fails, and
+also when the run finishes but none of its subproblems solved (there are
+then no results to pass on). A run in which only some subproblems solved
+does not stop it.
 """
 
 from argparse import ArgumentParser
@@ -149,7 +160,9 @@ from gridpath import run_end_to_end
 from gridpath.common_functions import get_version_parser
 from gridpath.iterate.common_functions import (
     create_scenario_variant,
+    delete_run_scenarios,
     get_scenario_row,
+    get_variant_scenario_name,
     load_plugin_modules,
 )
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
@@ -242,8 +255,11 @@ def parse_arguments(args):
         "--overwrite",
         default=False,
         action="store_true",
-        help="If scenarios from a previous run of this config exist, delete "
-        "them (including their results) and re-create them; with "
+        help="Delete what earlier runs of this config left in the database "
+        "before running: the scenarios they created (for every cycle, "
+        "including their results) and the subscenarios their data links "
+        "created, where no other scenario uses those. Without this flag, "
+        "the run stops if one of its scenarios already exists. With "
         "--load_config, also replace an existing config with the same name.",
     )
     parser.add_argument(
@@ -463,7 +479,9 @@ def run_step_e2e(db_path, scenario_name, config, step, data_link_arguments, quie
     Run one scenario through the full end-to-end workflow via
     run_end_to_end.main(). run_end_to_end exits via sys.exit(1) when an E2E
     step fails, so convert that into an exception that stops the iteration
-    with context.
+    with context. A run in which no subproblem solved finishes without an
+    error but leaves no results, so stop the iteration then too: there is
+    nothing to check for convergence or to pass on.
     """
     e2e_args = (
         ["--database", db_path, "--scenario", scenario_name]
@@ -483,6 +501,39 @@ def run_step_e2e(db_path, scenario_name, config, step, data_link_arguments, quie
                 "the run output/logs for details.".format(scenario_name, step["name"])
             ) from e
         raise
+
+    conn = connect_to_database(db_path=db_path)
+    try:
+        termination_conditions = conn.execute(
+            """
+            SELECT solver_termination_condition,
+                objective_function_value IS NOT NULL
+            FROM results_scenario
+            JOIN scenarios USING (scenario_id)
+            WHERE scenario_name = ?;
+            """,
+            (scenario_name,),
+        ).fetchall()
+    finally:
+        conn.close()
+    if termination_conditions and not any(
+        solved for (_condition, solved) in termination_conditions
+    ):
+        raise RuntimeError(
+            "Scenario '{}' (step '{}') did not solve: no subproblem has "
+            "results (solver termination condition(s): {}). Stopping the "
+            "iteration.".format(
+                scenario_name,
+                step["name"],
+                ", ".join(
+                    sorted(
+                        set(
+                            str(condition) for (condition, _s) in termination_conditions
+                        )
+                    )
+                ),
+            )
+        )
 
 
 def check_convergence(db_path, config, convergence_modules, scenario_history, quiet):
@@ -542,16 +593,57 @@ def check_convergence(db_path, config, convergence_modules, scenario_history, qu
         return any(criteria_met)
 
 
-def append_to_iteration_log(log_path, row):
+def clean_up_previous_runs(db_path, config, data_link_modules, quiet):
+    """
+    :param db_path: the database file path
+    :param config: the configuration dictionary
+    :param data_link_modules: {type: module} of loaded data link modules
+    :param quiet: boolean
+
+    Delete what earlier runs of this config left in the database (called
+    under --overwrite, before the first cycle): the scenarios cloned from
+    the steps' base scenarios, for every cycle and with their results, and
+    then the subscenarios the config's data links created for them, where
+    no other scenario uses them. The base scenarios and the stored config
+    are not touched.
+    """
+    conn = connect_to_database(db_path=db_path)
+    deleted_scenarios = delete_run_scenarios(
+        conn=conn,
+        run_name=config["run_name"],
+        base_scenario_names=[step["base_scenario"] for step in config["steps"]],
+    )
+    deleted_subscenarios = {}
+    for data_link_type, module in sorted(data_link_modules.items()):
+        if hasattr(module, "delete_run_subscenarios"):
+            deleted_ids = module.delete_run_subscenarios(
+                conn=conn, run_name=config["run_name"]
+            )
+            if deleted_ids:
+                deleted_subscenarios[data_link_type] = deleted_ids
+    conn.close()
+
+    if not quiet and (deleted_scenarios or deleted_subscenarios):
+        print(
+            "Deleted from earlier runs of '{}' (--overwrite): scenarios {}; "
+            "subscenarios created by data links {}".format(
+                config["run_name"], deleted_scenarios, deleted_subscenarios
+            )
+        )
+
+
+def append_to_iteration_log(log_path, row, new_log=False):
     """
     :param log_path: the iteration log CSV path
     :param row: dictionary with the run's summary info
+    :param new_log: boolean; if True, start the file anew (the first row of
+        a run), replacing the log of an earlier run of the config
 
     Append a row to the iteration log CSV, writing the header first if the
-    file does not exist yet.
+    file is new.
     """
-    write_header = not os.path.exists(log_path)
-    with open(log_path, "a", newline="") as f:
+    write_header = new_log or not os.path.exists(log_path)
+    with open(log_path, "w" if new_log else "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(row.keys()))
         if write_header:
             writer.writeheader()
@@ -669,6 +761,16 @@ def main(args=None):
         "{}_iteration_log.csv".format(run_name),
     )
 
+    # Under --overwrite, first remove what earlier runs of this config left
+    # behind, including cycles this run may not reach
+    if parsed_args.overwrite:
+        clean_up_previous_runs(
+            db_path=db_path,
+            config=config,
+            data_link_modules=data_link_modules,
+            quiet=quiet,
+        )
+
     # Scenarios-table column overrides accumulated by data links. These
     # persist across cycles (each clone gets the latest override for each
     # column), so a link that produces no update in some cycle does not
@@ -686,6 +788,8 @@ def main(args=None):
 
     converged = False
     cycles_run = 0
+    # The log holds this run only: the first row replaces an earlier run's
+    new_iteration_log = True
     for cycle in range(1, config["max_cycles"] + 1):
         cycles_run = cycle
         if not quiet:
@@ -713,7 +817,11 @@ def main(args=None):
                 for arguments in pending_e2e_arguments[step_name].values()
                 for argument in arguments
             ]
-            variant_name = "{}_{}_c{}".format(step["base_scenario"], run_name, cycle)
+            variant_name = get_variant_scenario_name(
+                base_scenario_name=step["base_scenario"],
+                run_name=run_name,
+                cycle=cycle,
+            )
             if not quiet:
                 print(
                     "...step '{}': creating scenario '{}' from base '{}' "
@@ -766,6 +874,7 @@ def main(args=None):
             )
             append_to_iteration_log(
                 log_path=iteration_log_path,
+                new_log=new_iteration_log,
                 row={
                     "run_name": run_name,
                     "cycle": cycle,
@@ -776,6 +885,7 @@ def main(args=None):
                     "end_time": step_end_time,
                 },
             )
+            new_iteration_log = False
 
             # Apply this step's data links to build the target steps' inputs.
             # Results of links that define get_reuse_key() are kept for

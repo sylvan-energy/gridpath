@@ -21,6 +21,7 @@ import sqlite3
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
 from gridpath.iterate.run_iterations import (
@@ -30,9 +31,10 @@ from gridpath.iterate.run_iterations import (
     load_config,
     parse_arguments,
     route_data_link_return,
+    run_step_e2e,
     validate_config,
 )
-from tests.iterate.common_fixtures import add_scenario, build_schema_db
+from tests.iterate.common_fixtures import DB_SCHEMA, add_scenario, build_schema_db
 
 MINIMAL_CONFIG_JSON = {
     "run_name": "loop",
@@ -348,6 +350,95 @@ class TestIterationLog(unittest.TestCase):
         self.assertEqual(rows[0]["cycle"], "1")
         self.assertEqual(rows[1]["cycle"], "2")
         self.assertEqual(rows[1]["run_name"], "loop")
+
+    def test_new_log_replaces_an_earlier_runs_rows(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            log_path = os.path.join(tmp_dir, "log.csv")
+            row = {"run_name": "loop", "cycle": 1, "step": "capex"}
+            append_to_iteration_log(log_path=log_path, row=row)
+            append_to_iteration_log(log_path=log_path, row=dict(row, cycle=2))
+            # A new run of the same config
+            append_to_iteration_log(
+                log_path=log_path, row=dict(row, step="pcm"), new_log=True
+            )
+            with open(log_path) as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["step"], "pcm")
+
+
+class TestRunStepE2E(unittest.TestCase):
+    """
+    run_step_e2e(): an end-to-end run in which nothing solved finishes
+    without an error, and must stop the iteration.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp_dir.name, "test.db")
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(DB_SCHEMA)
+        self.scenario_id = add_scenario(conn, "pcm_loop_c1")
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def run_step(self, results):
+        conn = sqlite3.connect(self.db_path)
+        conn.executemany(
+            "INSERT INTO results_scenario (scenario_id, weather_iteration, "
+            "hydro_iteration, availability_iteration, subproblem_id, "
+            "stage_id, objective_function_value, "
+            "solver_termination_condition) VALUES (?, 0, 0, 0, ?, 1, ?, ?);",
+            [
+                (self.scenario_id, subproblem, objective, condition)
+                for subproblem, (objective, condition) in enumerate(results)
+            ],
+        )
+        conn.commit()
+        conn.close()
+        with mock.patch(
+            "gridpath.iterate.run_iterations.run_end_to_end.main"
+        ) as e2e_main:
+            run_step_e2e(
+                db_path=self.db_path,
+                scenario_name="pcm_loop_c1",
+                config={"e2e_arguments": []},
+                step={"name": "pcm"},
+                data_link_arguments=[],
+                quiet=True,
+            )
+        return e2e_main
+
+    def test_solved_run_passes(self):
+        e2e_main = self.run_step(results=[(100.0, "optimal")])
+        e2e_main.assert_called_once()
+
+    def test_run_with_some_subproblems_solved_passes(self):
+        self.run_step(results=[(100.0, "optimal"), (None, "infeasible")])
+
+    def test_run_with_nothing_solved_stops_the_iteration(self):
+        with self.assertRaises(RuntimeError) as context:
+            self.run_step(results=[(None, "infeasible"), (None, "error")])
+        self.assertIn("did not solve", str(context.exception))
+        self.assertIn("error, infeasible", str(context.exception))
+
+    def test_failed_end_to_end_run_stops_the_iteration(self):
+        with mock.patch(
+            "gridpath.iterate.run_iterations.run_end_to_end.main",
+            side_effect=SystemExit(1),
+        ):
+            with self.assertRaises(RuntimeError):
+                run_step_e2e(
+                    db_path=self.db_path,
+                    scenario_name="pcm_loop_c1",
+                    config={"e2e_arguments": []},
+                    step={"name": "pcm"},
+                    data_link_arguments=[],
+                    quiet=True,
+                )
 
 
 class TestApplyDataLink(unittest.TestCase):

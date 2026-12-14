@@ -68,7 +68,9 @@ Optional parameters (the "params" dictionary in the config file):
 
 from gridpath.iterate.common_functions import (
     create_subscenario,
+    delete_unused_run_subscenarios,
     get_period_map,
+    get_run_subscenario_name,
     get_scenario_row,
     overlay_period_results,
 )
@@ -120,6 +122,23 @@ def get_reuse_key(conn, target_base_scenario_name, target_current_overrides, par
         target_base_scenario_name=target_base_scenario_name,
         target_current_overrides=target_current_overrides,
         params=params,
+    )
+
+
+def delete_run_subscenarios(conn, run_name):
+    """
+    :return: list of the deleted subscenario IDs
+
+    Delete the subscenarios this link created in earlier runs of the
+    iterate config and that no scenario uses any more (the orchestrator
+    calls this under --overwrite, after deleting the run's scenarios).
+    """
+    return delete_unused_run_subscenarios(
+        conn=conn,
+        run_name=run_name,
+        subscenario_table="subscenarios_transmission_specified_capacity",
+        input_tables=["inputs_transmission_specified_capacity"],
+        scenarios_column="transmission_specified_capacity_scenario_id",
     )
 
 
@@ -210,7 +229,11 @@ def apply(
     new_subscenario_id = create_subscenario(
         conn=conn,
         subscenario_table="subscenarios_transmission_specified_capacity",
-        name="{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name),
+        name=get_run_subscenario_name(
+            run_name=run_name,
+            cycle=cycle,
+            source_scenario_name=source_scenario_name,
+        ),
         description="Transmission capacities from scenario '{}' created by "
         "gridpath_iterate run '{}', cycle {}.".format(
             source_scenario_name, run_name, cycle

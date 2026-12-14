@@ -18,6 +18,10 @@ import tempfile
 import unittest
 
 from gridpath.iterate.common_functions import (
+    delete_run_scenarios,
+    delete_unused_run_subscenarios,
+    get_run_subscenario_name,
+    get_variant_scenario_name,
     create_scenario_variant,
     create_subscenario,
     get_database_directory,
@@ -149,6 +153,109 @@ class TestScenarioHelpers(unittest.TestCase):
             (first_id,),
         ).fetchone()
         self.assertEqual((name, description), ("first", "first desc"))
+
+
+class TestRunCleanUp(unittest.TestCase):
+    """
+    Deleting what earlier runs of an iterate config created.
+    """
+
+    def setUp(self):
+        self.conn = build_schema_db()
+        for subscenario_id, name in [
+            (1, "base"),
+            (2, get_run_subscenario_name("loop", 1, "capex_loop_c1")),
+            (3, get_run_subscenario_name("loop", 2, "capex_loop_c2")),
+            (4, get_run_subscenario_name("loop_b", 1, "capex_loop_b_c1")),
+        ]:
+            self.conn.execute(
+                "INSERT INTO subscenarios_project_specified_capacity "
+                "(project_specified_capacity_scenario_id, name) VALUES (?, ?);",
+                (subscenario_id, name),
+            )
+            self.conn.execute(
+                "INSERT INTO inputs_project_specified_capacity "
+                "(project_specified_capacity_scenario_id, project, period, "
+                "specified_capacity_mw) VALUES (?, 'Gas', 2030, 10);",
+                (subscenario_id,),
+            )
+        for scenario_name, subscenario_id in [
+            ("pcm", 1),
+            ("pcm_loop_c1", 2),
+            ("pcm_loop_c2", 3),
+            ("pcm_loop_c2_kept_by_user", 3),
+            ("pcm_loop_b_c1", 4),
+            ("pcm_other_loop_c1", 1),
+        ]:
+            add_scenario(
+                self.conn,
+                scenario_name,
+                project_specified_capacity_scenario_id=subscenario_id,
+            )
+        self.conn.commit()
+
+    def tearDown(self):
+        self.conn.close()
+
+    def get_scenario_names(self):
+        return sorted(
+            row[0] for row in self.conn.execute("SELECT scenario_name FROM scenarios;")
+        )
+
+    def delete_unused(self):
+        return delete_unused_run_subscenarios(
+            conn=self.conn,
+            run_name="loop",
+            subscenario_table="subscenarios_project_specified_capacity",
+            input_tables=["inputs_project_specified_capacity"],
+            scenarios_column="project_specified_capacity_scenario_id",
+        )
+
+    def test_names(self):
+        self.assertEqual(get_variant_scenario_name("pcm", "loop", 2), "pcm_loop_c2")
+        self.assertEqual(
+            get_run_subscenario_name("loop", 2, "capex_loop_c2"),
+            "loop_cycle2_from_capex_loop_c2",
+        )
+
+    def test_only_this_runs_scenarios_are_deleted(self):
+        deleted = delete_run_scenarios(
+            conn=self.conn, run_name="loop", base_scenario_names=["pcm", "capex"]
+        )
+        self.assertEqual(sorted(deleted), ["pcm_loop_c1", "pcm_loop_c2"])
+        self.assertEqual(
+            self.get_scenario_names(),
+            [
+                "pcm",
+                "pcm_loop_b_c1",
+                "pcm_loop_c2_kept_by_user",
+                "pcm_other_loop_c1",
+            ],
+        )
+
+    def test_only_this_runs_unused_subscenarios_are_deleted(self):
+        delete_run_scenarios(
+            conn=self.conn, run_name="loop", base_scenario_names=["pcm"]
+        )
+        # 3 is still used by a scenario the user made; 4 is another run's
+        self.assertEqual(self.delete_unused(), [2])
+        for table in [
+            "subscenarios_project_specified_capacity",
+            "inputs_project_specified_capacity",
+        ]:
+            self.assertEqual(
+                [
+                    row[0]
+                    for row in self.conn.execute(
+                        "SELECT project_specified_capacity_scenario_id "
+                        "FROM {} ORDER BY 1;".format(table)
+                    )
+                ],
+                [1, 3, 4],
+            )
+
+    def test_subscenarios_in_use_are_left_alone(self):
+        self.assertEqual(self.delete_unused(), [])
 
 
 class TestGetDatabaseDirectory(unittest.TestCase):
