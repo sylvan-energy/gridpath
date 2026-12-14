@@ -173,6 +173,116 @@ class TestProjectSpecifiedCapacityLink(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No capacity results"):
             apply_link(project_specified_capacity, self.conn)
 
+    def test_period_zero_base_rows(self):
+        # Base rows for "all periods" (period 0): one for a project the
+        # source does not model, one (with a shaping capacity) for a
+        # project it does
+        self.conn.executemany(
+            "INSERT INTO inputs_project_specified_capacity "
+            "(project_specified_capacity_scenario_id, project, period, "
+            "specified_capacity_mw, shaping_capacity_mw) VALUES (1, ?, 0, ?, ?);",
+            [("LegacyNuclear", 40.0, None), ("Battery", 2.0, 3.0)],
+        )
+        overrides = apply_link(project_specified_capacity, self.conn)
+        new_id = overrides["project_specified_capacity_scenario_id"]
+        inputs = self.get_inputs(new_id)
+        # Kept as is for the project without results
+        self.assertEqual(inputs[("LegacyNuclear", 0)], (40.0, None))
+        # Dropped for the project with results: a project may not mix
+        # period 0 and explicit rows
+        self.assertNotIn(("Battery", 0), inputs)
+        self.assertEqual(inputs[("Battery", 2020)], (6.0, 24.0))
+        # No project mixes period 0 and explicit rows
+        mixed = self.conn.execute(
+            "SELECT project FROM inputs_project_specified_capacity "
+            "WHERE project_specified_capacity_scenario_id = ? "
+            "GROUP BY project HAVING MIN(period) = 0 AND MAX(period) != 0;",
+            (new_id,),
+        ).fetchall()
+        self.assertEqual(mixed, [])
+        # The shaping capacity, which the results do not have, carries over
+        # from the replaced (here period 0) base row
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT shaping_capacity_mw "
+                "FROM inputs_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ? "
+                "AND project = 'Battery' AND period = 2020;",
+                (new_id,),
+            ).fetchone()[0],
+            3.0,
+        )
+
+    def test_shaping_capacity_carried_over_from_explicit_base_row(self):
+        self.conn.execute(
+            "UPDATE inputs_project_specified_capacity "
+            "SET shaping_capacity_mw = 7.0 WHERE project = 'Gas';"
+        )
+        overrides = apply_link(project_specified_capacity, self.conn)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT specified_capacity_mw, shaping_capacity_mw "
+                "FROM inputs_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ? "
+                "AND project = 'Gas' AND period = 2020;",
+                (overrides["project_specified_capacity_scenario_id"],),
+            ).fetchone(),
+            (10.0, 7.0),
+        )
+
+    def test_period_map(self):
+        # One source period to another target period
+        overrides = apply_link(
+            project_specified_capacity, self.conn, params={"period_map": {"2020": 2022}}
+        )
+        inputs = self.get_inputs(overrides["project_specified_capacity_scenario_id"])
+        self.assertEqual(inputs[("Gas_new", 2022)], (30.0, None))
+        self.assertNotIn(("Gas_new", 2020), inputs)
+        # Explicit base rows of other periods are kept
+        self.assertEqual(inputs[("Gas", 2020)], (1.0, None))
+        self.assertEqual(inputs[("Gas", 2022)], (10.0, None))
+
+        # One source period to several target periods
+        overrides = apply_link(
+            project_specified_capacity,
+            self.conn,
+            params={"period_map": {"2020": [2021, 2022]}},
+        )
+        inputs = self.get_inputs(overrides["project_specified_capacity_scenario_id"])
+        self.assertEqual(inputs[("Battery", 2021)], (6.0, 24.0))
+        self.assertEqual(inputs[("Battery", 2022)], (6.0, 24.0))
+
+    def test_period_map_precedence_and_collision(self):
+        add_project_period_result(self.conn, self.source_id, "Gas", 2030, 12.0)
+        add_project_period_result(self.conn, self.source_id, "Gas", 2040, 14.0)
+        # A mapped source period takes precedence over the unmapped source
+        # period of the same number: 2020 gets the 2030 results
+        overrides = apply_link(
+            project_specified_capacity, self.conn, params={"period_map": {"2030": 2020}}
+        )
+        inputs = self.get_inputs(overrides["project_specified_capacity_scenario_id"])
+        self.assertEqual(inputs[("Gas", 2020)], (12.0, None))
+        self.assertEqual(inputs[("Gas", 2040)], (14.0, None))
+        self.assertNotIn(("Gas", 2030), inputs)
+
+        # Two mapped source periods to one target period is an error
+        subscenarios_before = self.conn.execute(
+            "SELECT COUNT(*) FROM subscenarios_project_specified_capacity;"
+        ).fetchone()[0]
+        with self.assertRaisesRegex(ValueError, "one source period only"):
+            apply_link(
+                project_specified_capacity,
+                self.conn,
+                params={"period_map": {"2030": 2020, "2040": 2020}},
+            )
+        # Nothing is left behind by the failed link
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM subscenarios_project_specified_capacity;"
+            ).fetchone()[0],
+            subscenarios_before,
+        )
+
 
 class TestTransmissionSpecifiedCapacityLink(unittest.TestCase):
     def setUp(self):
@@ -224,6 +334,37 @@ class TestTransmissionSpecifiedCapacityLink(unittest.TestCase):
         # NULL fixed cost (not derivable from the results)
         self.assertEqual(inputs["Tx_legacy"], (-10.0, 10.0, 2.0))
         self.assertEqual(inputs["Tx_new"], (-31.5, 31.5, None))
+
+    def test_period_zero_base_row_fixed_cost_and_period_map(self):
+        # The source's line has an "all periods" base row with a fixed cost
+        self.conn.execute(
+            "INSERT INTO inputs_transmission_specified_capacity "
+            "(transmission_specified_capacity_scenario_id, transmission_line, "
+            "period, min_mw, max_mw, fixed_cost_per_mw_yr) "
+            "VALUES (1, 'Tx_new', 0, -1.0, 1.0, 5.0);"
+        )
+        overrides = apply_link(
+            transmission_specified_capacity,
+            self.conn,
+            params={"period_map": {"2020": 2022}},
+        )
+        rows = self.conn.execute(
+            "SELECT transmission_line, period, min_mw, max_mw, "
+            "fixed_cost_per_mw_yr "
+            "FROM inputs_transmission_specified_capacity "
+            "WHERE transmission_specified_capacity_scenario_id = ? "
+            "ORDER BY transmission_line, period;",
+            (overrides["transmission_specified_capacity_scenario_id"],),
+        ).fetchall()
+        # The period 0 row is replaced by the mapped results row, which
+        # keeps its fixed cost rate
+        self.assertEqual(
+            rows,
+            [
+                ("Tx_legacy", 2020, -10.0, 10.0, 2.0),
+                ("Tx_new", 2022, -31.5, 31.5, 5.0),
+            ],
+        )
 
     def test_tx_capacity_types_filter_and_no_results(self):
         with self.assertRaisesRegex(ValueError, "No transmission capacity"):

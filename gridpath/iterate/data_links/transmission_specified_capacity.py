@@ -31,8 +31,17 @@ inputs_transmission_specified_capacity as follows:
 2. Capacity results (min_mw/max_mw) from results_transmission_period for
    the source scenario are then written on top, replacing any base rows for
    the same line-period. The fixed_cost_per_mw_yr input is not derivable
-   from the results and is left NULL for these rows (the results' fixed
-   cost is a total, not a per-MW-yr rate).
+   from the results (the results' fixed cost is a total, not a per-MW-yr
+   rate), so an overlaid row keeps the value of the base row it replaces
+   (NULL if there is none).
+
+Results are passed period by period: by default a source period's
+capacities go to the same period in the target. Use the *period_map*
+parameter to direct them to one or more different target periods. A period
+0 ("all periods") base row is kept for lines the source does not model and
+dropped for lines with source results, which are then defined by the
+results' periods only (GridPath does not allow mixing period 0 and explicit
+rows). See :mod:`gridpath.iterate.data_links.project_specified_capacity`.
 
 The target scenario's transmission portfolio determines which lines
 actually make it into the target's inputs, and only lines with the tx_spec
@@ -52,9 +61,26 @@ Optional parameters (the "params" dictionary in the config file):
   subscenario whose rows to copy before overlaying the source scenario's
   results
 * *no_base_overlay*: boolean; if true, do not copy any base rows
+* *period_map*: dictionary mapping source periods to target periods, e.g.
+  {"2030": 2032} or {"2030": [2031, 2032]}; source periods not in the map
+  are passed to the same period in the target
 """
 
-from gridpath.iterate.common_functions import create_subscenario, get_scenario_row
+from gridpath.iterate.common_functions import (
+    create_subscenario,
+    get_period_map,
+    get_scenario_row,
+    overlay_period_results,
+)
+
+# The inputs_transmission_specified_capacity columns the results provide
+# (under the same names in results_transmission_period)
+RESULT_COLUMNS = ["min_mw", "max_mw"]
+
+# Columns with no counterpart in the results (the results' fixed cost is a
+# total, not a per-MW-yr rate); an overlaid row keeps the value of the base
+# row it replaces
+CARRIED_OVER_COLUMNS = ["fixed_cost_per_mw_yr"]
 
 
 def apply(
@@ -92,32 +118,6 @@ def apply(
         )
         base_subscenario_id = target_row["transmission_specified_capacity_scenario_id"]
 
-    # Create the new subscenario
-    new_subscenario_id = create_subscenario(
-        conn=conn,
-        subscenario_table="subscenarios_transmission_specified_capacity",
-        name="{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name),
-        description="Transmission capacities from scenario '{}' created by "
-        "gridpath_iterate run '{}', cycle {}.".format(
-            source_scenario_name, run_name, cycle
-        ),
-    )
-
-    # Copy the base subscenario's rows first (if any)
-    if base_subscenario_id is not None:
-        c.execute(
-            """
-            INSERT INTO inputs_transmission_specified_capacity
-            (transmission_specified_capacity_scenario_id, transmission_line,
-             period, min_mw, max_mw, fixed_cost_per_mw_yr)
-            SELECT ?, transmission_line, period, min_mw, max_mw,
-                fixed_cost_per_mw_yr
-            FROM inputs_transmission_specified_capacity
-            WHERE transmission_specified_capacity_scenario_id = ?;
-            """,
-            (new_subscenario_id, base_subscenario_id),
-        )
-
     # Get the source scenario's transmission capacity results;
     # MIN(min_mw)/MAX(max_mw) aggregate across iterations/subproblems/
     # stages, where capacity does not vary
@@ -150,23 +150,62 @@ def apply(
             )
         )
 
-    # Write the results on top of the base rows; REPLACE relies on the
-    # table's (subscenario, line, period) primary key
+    input_columns = RESULT_COLUMNS + CARRIED_OVER_COLUMNS
+
+    # The base subscenario's rows (if any), which may include period 0
+    # ("all periods") rows
+    base_rows = {}
+    if base_subscenario_id is not None:
+        for row in c.execute(
+            """
+            SELECT transmission_line, period, {}
+            FROM inputs_transmission_specified_capacity
+            WHERE transmission_specified_capacity_scenario_id = ?;
+            """.format(", ".join(input_columns)),
+            (base_subscenario_id,),
+        ).fetchall():
+            base_rows[(row[0], row[1])] = dict(zip(input_columns, row[2:]))
+
+    new_rows = overlay_period_results(
+        base_rows=base_rows,
+        result_rows={
+            (row[0], row[1]): dict(zip(RESULT_COLUMNS, row[2:])) for row in results
+        },
+        period_map=get_period_map(params=params),
+        carried_over_columns=CARRIED_OVER_COLUMNS,
+        entity_description="transmission line",
+    )
+
+    # Create the new subscenario and write its rows
+    new_subscenario_id = create_subscenario(
+        conn=conn,
+        subscenario_table="subscenarios_transmission_specified_capacity",
+        name="{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name),
+        description="Transmission capacities from scenario '{}' created by "
+        "gridpath_iterate run '{}', cycle {}.".format(
+            source_scenario_name, run_name, cycle
+        ),
+    )
     c.executemany(
         """
-        INSERT OR REPLACE INTO inputs_transmission_specified_capacity
+        INSERT INTO inputs_transmission_specified_capacity
         (transmission_specified_capacity_scenario_id, transmission_line,
-         period, min_mw, max_mw, fixed_cost_per_mw_yr)
-        VALUES (?, ?, ?, ?, ?, NULL);
-        """,
-        [(new_subscenario_id,) + tuple(row) for row in results],
+         period, {})
+        VALUES (?, ?, ?, {});
+        """.format(", ".join(input_columns), ", ".join("?" * len(input_columns))),
+        [
+            (new_subscenario_id, line, period)
+            + tuple(values[column] for column in input_columns)
+            for (line, period), values in sorted(new_rows.items())
+        ],
     )
 
     if not quiet:
         print(
             "......created transmission_specified_capacity_scenario_id {} "
-            "with capacities for {} line-periods from scenario '{}'".format(
-                new_subscenario_id, len(results), source_scenario_name
+            "with {} line-period rows, with capacities for {} line-periods "
+            "from scenario '{}'".format(
+                new_subscenario_id, len(new_rows), len(results), source_scenario_name
             )
         )
 

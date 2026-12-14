@@ -147,6 +147,113 @@ def create_subscenario(conn, subscenario_table, name, description):
     return c.lastrowid
 
 
+def get_period_map(params):
+    """
+    :param params: a data link's params dictionary
+    :return: dictionary of {source_period: [target_period, ...]} from the
+        optional *period_map* parameter (empty if not specified)
+
+    JSON object keys are strings and periods are integers, so the keys are
+    converted here. A source period may map to one target period or to a
+    list of them (e.g. {"2030": [2030, 2031]} to use one investment
+    period's capacities in two operational study years).
+    """
+    period_map = {}
+    for source_period, target_periods in params.get("period_map", {}).items():
+        if not isinstance(target_periods, list):
+            target_periods = [target_periods]
+        period_map[int(source_period)] = [int(period) for period in target_periods]
+
+    return period_map
+
+
+def overlay_period_results(
+    base_rows, result_rows, period_map, carried_over_columns, entity_description
+):
+    """
+    :param base_rows: dictionary of {(entity, period): {column: value}};
+        the rows of the base specified-capacity subscenario, which may
+        include period 0 rows ("all periods")
+    :param result_rows: dictionary of {(entity, source_period): {column:
+        value}}; the source scenario's capacity results
+    :param period_map: dictionary of {source_period: [target_period, ...]};
+        source periods not in the map are used as they are, unless the
+        map directs another source period to that period
+    :param carried_over_columns: list of input columns that cannot be
+        derived from the results (e.g. a fixed cost rate); an overlaid
+        row takes these from the base row it replaces
+    :param entity_description: str; what an entity is (e.g. "project"),
+        for error messages
+    :return: dictionary of {(entity, period): {column: value}}; the rows
+        for the new subscenario
+
+    Lay the source scenario's by-period capacity results over the rows of
+    a base specified-capacity subscenario.
+
+    Entities without results keep their base rows untouched, period 0 rows
+    included. For an entity with results, each result row replaces the
+    base row of the same (target) period; its other explicit base rows are
+    kept. A period 0 base row of an entity with results is DROPPED, since
+    GridPath does not allow a series to mix period 0 and explicit rows:
+    the entity is then defined by the results' periods only. Values for
+    the *carried_over_columns* come from the replaced base row -- the
+    explicit one for the period if there is one, otherwise the entity's
+    period 0 row.
+    """
+    # Relabel the results with their target periods. A target period that
+    # the period_map names takes its results from the mapped source period
+    # only -- not also from the unmapped source period of the same number
+    # (e.g. with {"2030": 2020}, the source's own 2020 results are not
+    # passed)
+    mapped_target_periods = {
+        target_period
+        for target_periods in period_map.values()
+        for target_period in target_periods
+    }
+    mapped_results = {}
+    result_sources = {}
+    for (entity, source_period), values in result_rows.items():
+        if source_period in period_map:
+            target_periods = period_map[source_period]
+        elif source_period in mapped_target_periods:
+            continue
+        else:
+            target_periods = [source_period]
+        for target_period in target_periods:
+            key = (entity, target_period)
+            if key in mapped_results:
+                raise ValueError(
+                    "The period_map sends the results of both source "
+                    "period {} and source period {} to target period {} "
+                    "({} '{}'). Each target period can take its capacities "
+                    "from one source period only.".format(
+                        result_sources[key],
+                        source_period,
+                        target_period,
+                        entity_description,
+                        entity,
+                    )
+                )
+            mapped_results[key] = values
+            result_sources[key] = source_period
+
+    entities_with_results = {entity for (entity, period) in mapped_results}
+
+    new_rows = {
+        (entity, period): dict(values)
+        for (entity, period), values in base_rows.items()
+        if not (period == 0 and entity in entities_with_results)
+    }
+    for (entity, period), values in mapped_results.items():
+        replaced_row = base_rows.get((entity, period), base_rows.get((entity, 0), {}))
+        new_row = dict(values)
+        for column in carried_over_columns:
+            new_row[column] = replaced_row.get(column)
+        new_rows[(entity, period)] = new_row
+
+    return new_rows
+
+
 def get_database_directory(conn):
     """
     :param conn: the database connection object

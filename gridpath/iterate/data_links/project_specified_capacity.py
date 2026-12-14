@@ -29,6 +29,22 @@ and populates inputs_project_specified_capacity as follows:
    *no_base_overlay: true*.
 2. Capacity results from results_project_period for the source scenario are
    then written on top, replacing any base rows for the same project-period.
+   The shaping_capacity_mw input has no counterpart in the results, so an
+   overlaid row keeps the value of the base row it replaces.
+
+Results are passed period by period: by default a source period's
+capacities go to the same period in the target, so a target that models a
+period the source does not gets no capacity (and therefore no operational
+period) for the source's projects there. Use the *period_map* parameter to
+direct the capacities of a source (investment) period to one or more
+different target periods -- e.g. to run a 2032 production cost study on the
+2030 capacity-expansion build.
+
+Period 0 ("all periods") rows in the base subscenario are kept for projects
+the source does not model. For a project WITH source results, a period 0
+base row is dropped -- GridPath does not allow a project to mix period 0
+and explicit rows -- so that project is defined by the results' periods
+only.
 
 Note that the target scenario's portfolio determines which projects actually
 make it into the target scenario's inputs (inputs are joined against the
@@ -49,9 +65,21 @@ Optional parameters (the "params" dictionary in the config file):
 * *base_project_specified_capacity_scenario_id*: integer; the subscenario
   whose rows to copy before overlaying the source scenario's results
 * *no_base_overlay*: boolean; if true, do not copy any base rows
+* *period_map*: dictionary mapping source periods to target periods, e.g.
+  {"2030": 2032} or, to use one source period for several target periods,
+  {"2030": [2031, 2032]}. Source periods not in the map are passed to the
+  same period in the target, except when the map directs another source
+  period there: with {"2030": 2020}, the target's 2020 gets the source's
+  2030 capacities and the source's own 2020 capacities are not passed. Two
+  mapped source periods may not share a target period.
 """
 
-from gridpath.iterate.common_functions import create_subscenario, get_scenario_row
+from gridpath.iterate.common_functions import (
+    create_subscenario,
+    get_period_map,
+    get_scenario_row,
+    overlay_period_results,
+)
 
 # Mapping of results_project_period columns to their
 # inputs_project_specified_capacity counterparts
@@ -65,6 +93,10 @@ RESULTS_TO_INPUTS_COLUMNS = [
     ("fuel_rel_capacity_fuelunitperhour", "fuel_release_capacity_fuelunitperhour"),
     ("fuel_stor_capacity_fuelunit", "fuel_storage_capacity_fuelunit"),
 ]
+
+# inputs_project_specified_capacity columns with no counterpart in the
+# results; an overlaid row keeps the value of the base row it replaces
+CARRIED_OVER_COLUMNS = ["shaping_capacity_mw"]
 
 
 def apply(
@@ -102,42 +134,6 @@ def apply(
         )
         base_subscenario_id = target_row["project_specified_capacity_scenario_id"]
 
-    # Create the new subscenario
-    new_subscenario_id = create_subscenario(
-        conn=conn,
-        subscenario_table="subscenarios_project_specified_capacity",
-        name="{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name),
-        description="Capacities from scenario '{}' created by gridpath_iterate "
-        "run '{}', cycle {}.".format(source_scenario_name, run_name, cycle),
-    )
-
-    input_columns = [inp for (res, inp) in RESULTS_TO_INPUTS_COLUMNS]
-
-    # Copy the base subscenario's rows first (if any)
-    if base_subscenario_id is not None:
-        c.execute(
-            """
-            INSERT INTO inputs_project_specified_capacity
-            (project_specified_capacity_scenario_id, project, period,
-             specified_capacity_mw, specified_energy_mwh, shaping_capacity_mw,
-             hyb_gen_specified_capacity_mw, hyb_stor_specified_capacity_mw,
-             specified_stor_capacity_mwh,
-             fuel_production_capacity_fuelunitperhour,
-             fuel_release_capacity_fuelunitperhour,
-             fuel_storage_capacity_fuelunit)
-            SELECT ?, project, period,
-                specified_capacity_mw, specified_energy_mwh,
-                shaping_capacity_mw, hyb_gen_specified_capacity_mw,
-                hyb_stor_specified_capacity_mw, specified_stor_capacity_mwh,
-                fuel_production_capacity_fuelunitperhour,
-                fuel_release_capacity_fuelunitperhour,
-                fuel_storage_capacity_fuelunit
-            FROM inputs_project_specified_capacity
-            WHERE project_specified_capacity_scenario_id = ?;
-            """,
-            (new_subscenario_id, base_subscenario_id),
-        )
-
     # Get the source scenario's capacity results; MAX() aggregates across
     # iterations/subproblems/stages, where capacity does not vary
     capacity_type_filter = ""
@@ -171,22 +167,60 @@ def apply(
             "database?".format(source_scenario_name, source_scenario_id)
         )
 
-    # Write the results on top of the base rows; REPLACE relies on the
-    # table's (subscenario, project, period) primary key
+    result_columns = [inp for (res, inp) in RESULTS_TO_INPUTS_COLUMNS]
+    input_columns = result_columns + CARRIED_OVER_COLUMNS
+
+    # The base subscenario's rows (if any), which may include period 0
+    # ("all periods") rows
+    base_rows = {}
+    if base_subscenario_id is not None:
+        for row in c.execute(
+            """
+            SELECT project, period, {}
+            FROM inputs_project_specified_capacity
+            WHERE project_specified_capacity_scenario_id = ?;
+            """.format(", ".join(input_columns)),
+            (base_subscenario_id,),
+        ).fetchall():
+            base_rows[(row[0], row[1])] = dict(zip(input_columns, row[2:]))
+
+    new_rows = overlay_period_results(
+        base_rows=base_rows,
+        result_rows={
+            (row[0], row[1]): dict(zip(result_columns, row[2:])) for row in results
+        },
+        period_map=get_period_map(params=params),
+        carried_over_columns=CARRIED_OVER_COLUMNS,
+        entity_description="project",
+    )
+
+    # Create the new subscenario and write its rows
+    new_subscenario_id = create_subscenario(
+        conn=conn,
+        subscenario_table="subscenarios_project_specified_capacity",
+        name="{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name),
+        description="Capacities from scenario '{}' created by gridpath_iterate "
+        "run '{}', cycle {}.".format(source_scenario_name, run_name, cycle),
+    )
     c.executemany(
         """
-        INSERT OR REPLACE INTO inputs_project_specified_capacity
+        INSERT INTO inputs_project_specified_capacity
         (project_specified_capacity_scenario_id, project, period, {})
         VALUES (?, ?, ?, {});
         """.format(", ".join(input_columns), ", ".join("?" * len(input_columns))),
-        [(new_subscenario_id,) + tuple(row) for row in results],
+        [
+            (new_subscenario_id, project, period)
+            + tuple(values[column] for column in input_columns)
+            for (project, period), values in sorted(new_rows.items())
+        ],
     )
 
     if not quiet:
         print(
             "......created project_specified_capacity_scenario_id {} with "
-            "capacities for {} project-periods from scenario '{}'".format(
-                new_subscenario_id, len(results), source_scenario_name
+            "{} project-period rows, with capacities for {} project-periods "
+            "from scenario '{}'".format(
+                new_subscenario_id, len(new_rows), len(results), source_scenario_name
             )
         )
 

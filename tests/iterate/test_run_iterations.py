@@ -63,6 +63,12 @@ class TestParseArguments(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     parse_arguments(["--max_cycles", bad_value])
 
+    def test_unknown_argument_is_an_error(self):
+        # A mistyped argument must not be silently ignored
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                parse_arguments(["--max_cycels", "1"])
+
 
 class TestLoadConfig(unittest.TestCase):
     def test_defaults_applied(self):
