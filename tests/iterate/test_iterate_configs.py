@@ -14,11 +14,15 @@
 
 import contextlib
 import io
+import os
 import sqlite3
+import tempfile
 import unittest
 
 from gridpath.iterate.iterate_configs import (
+    ITERATE_CONFIG_TABLES,
     create_iterate_config_tables_if_not_exist,
+    get_iterate_config_tables_ddl,
     delete_config_from_db,
     get_iterate_config_id,
     list_configs_in_db,
@@ -77,6 +81,34 @@ class TestIterateConfigsInDb(unittest.TestCase):
 
     def tearDown(self):
         self.conn.close()
+
+    def test_old_database_tables_match_the_schema(self):
+        # The tables added to a pre-existing database are the schema
+        # file's: same columns, keys and constraints as in a database
+        # created from the schema
+        bare_conn = sqlite3.connect(":memory:")
+        create_iterate_config_tables_if_not_exist(conn=bare_conn)
+
+        def describe(conn, table):
+            return {
+                pragma: conn.execute("PRAGMA {}({});".format(pragma, table)).fetchall()
+                for pragma in ["table_info", "foreign_key_list", "index_list"]
+            }
+
+        for table in ITERATE_CONFIG_TABLES:
+            self.assertTrue(describe(self.conn, table)["table_info"], msg=table)
+            self.assertEqual(
+                describe(bare_conn, table), describe(self.conn, table), msg=table
+            )
+        bare_conn.close()
+
+    def test_missing_table_definition_raises(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            schema_path = os.path.join(tmp_dir, "schema.sql")
+            with open(schema_path, "w") as f:
+                f.write("CREATE TABLE iterate_configs\n(\n    name VARCHAR(64)\n);\n")
+            with self.assertRaisesRegex(ValueError, "iterate_config_steps"):
+                get_iterate_config_tables_ddl(db_schema_path=schema_path)
 
     def test_tables_created_on_old_database(self):
         # Simulate a database created before the iterate-config tables

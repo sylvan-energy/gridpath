@@ -7305,9 +7305,10 @@ CREATE TABLE scenarios
 -- type-specific params are stored as JSON strings since each type defines
 -- its own parameters. The e2e_arguments columns hold JSON arrays of
 -- command-line arguments passed to gridpath_run_e2e.
--- NOTE: these table definitions are duplicated in
--- gridpath/iterate/iterate_configs.py (CREATE TABLE IF NOT EXISTS, so that
--- pre-existing databases get the tables on first use) -- keep them in sync.
+-- NOTE: gridpath/iterate/iterate_configs.py reads these CREATE TABLE
+-- statements from this file to add the tables to pre-existing databases on
+-- first use, so this is their only definition. It finds each statement by
+-- its "CREATE TABLE <name>" line and the closing ");" on a line of its own.
 DROP TABLE IF EXISTS iterate_configs;
 CREATE TABLE iterate_configs
 (

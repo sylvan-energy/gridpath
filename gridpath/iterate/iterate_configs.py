@@ -19,10 +19,10 @@ Configurations live in four database tables (iterate_configs,
 iterate_config_steps, iterate_config_data_links,
 iterate_config_convergence_criteria); JSON files are the authoring format
 and are loaded into the database with *gridpath_iterate --load_config*.
-This module holds the table DDL (mirrored in db/db_schema.sql for freshly
-created databases; here as CREATE TABLE IF NOT EXISTS so pre-existing
-databases get the tables on first use -- keep the two in sync), the JSON
-<-> database round-trip, and the config list/delete helpers.
+The tables are defined in db/db_schema.sql only; for databases that predate
+them, this module reads their definitions from that file and creates them
+on first use. It also holds the JSON <-> database round-trip and the config
+list/delete helpers.
 
 Type-specific data link and convergence criterion *params* are stored as
 JSON strings, since each plugin type defines its own parameters; the
@@ -30,67 +30,71 @@ JSON strings, since each plugin type defines its own parameters; the
 """
 
 import json
+import os
+import re
 
-# Mirrored in db/db_schema.sql -- keep in sync
-ITERATE_CONFIG_TABLES_DDL = """
-CREATE TABLE IF NOT EXISTS iterate_configs
-(
-    iterate_config_id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    name                    VARCHAR(64) UNIQUE,
-    description             VARCHAR(256),
-    max_cycles              INTEGER DEFAULT 5,
-    convergence_require_all INTEGER DEFAULT 1,
-    e2e_arguments           VARCHAR(512)
-);
+import db
 
-CREATE TABLE IF NOT EXISTS iterate_config_steps
-(
-    iterate_config_id INTEGER,
-    step_order        INTEGER     NOT NULL,
-    step              VARCHAR(64) NOT NULL,
-    base_scenario     VARCHAR(64) NOT NULL,
-    e2e_arguments     VARCHAR(512),
-    PRIMARY KEY (iterate_config_id, step),
-    UNIQUE (iterate_config_id, step_order),
-    FOREIGN KEY (iterate_config_id) REFERENCES iterate_configs
-        (iterate_config_id)
-);
+# The iterate-config tables are defined in db/db_schema.sql only; the
+# definitions are read from there for databases that predate them
+DB_SCHEMA_PATH = os.path.join(os.path.dirname(db.__file__), "db_schema.sql")
+ITERATE_CONFIG_TABLES = [
+    "iterate_configs",
+    "iterate_config_steps",
+    "iterate_config_data_links",
+    "iterate_config_convergence_criteria",
+]
 
-CREATE TABLE IF NOT EXISTS iterate_config_data_links
-(
-    iterate_config_id INTEGER,
-    from_step         VARCHAR(64) NOT NULL,
-    data_link_order   INTEGER     NOT NULL,
-    data_link_type    VARCHAR(64) NOT NULL,
-    to_step           VARCHAR(64) NOT NULL,
-    params            VARCHAR(1024),
-    PRIMARY KEY (iterate_config_id, from_step, data_link_order),
-    FOREIGN KEY (iterate_config_id, from_step) REFERENCES
-        iterate_config_steps (iterate_config_id, step)
-);
 
-CREATE TABLE IF NOT EXISTS iterate_config_convergence_criteria
-(
-    iterate_config_id INTEGER,
-    criterion_order   INTEGER     NOT NULL,
-    criterion_type    VARCHAR(64) NOT NULL,
-    step              VARCHAR(64) NOT NULL,
-    params            VARCHAR(1024),
-    PRIMARY KEY (iterate_config_id, criterion_order),
-    FOREIGN KEY (iterate_config_id, step) REFERENCES
-        iterate_config_steps (iterate_config_id, step)
-);
-"""
+def get_iterate_config_tables_ddl(db_schema_path=DB_SCHEMA_PATH):
+    """
+    :param db_schema_path: path to the GridPath database schema file
+    :return: SQL script creating the iterate-config tables if they do not
+        exist, in the order of ITERATE_CONFIG_TABLES (foreign-key order)
+
+    Take the iterate-config tables' CREATE TABLE statements from the schema
+    file, so that the schema file is their single definition, and make
+    them CREATE TABLE IF NOT EXISTS.
+    """
+    with open(db_schema_path, "r") as schema_file:
+        schema = schema_file.read()
+
+    statements = []
+    for table in ITERATE_CONFIG_TABLES:
+        match = re.search(
+            r"^CREATE TABLE {}\s*\(.*?^\);".format(re.escape(table)),
+            schema,
+            flags=re.DOTALL | re.MULTILINE,
+        )
+        if match is None:
+            raise ValueError(
+                "Could not find the definition of the '{}' table in the "
+                "database schema file {}.".format(table, db_schema_path)
+            )
+        statements.append(
+            match.group(0).replace(
+                "CREATE TABLE {}".format(table),
+                "CREATE TABLE IF NOT EXISTS {}".format(table),
+                1,
+            )
+        )
+
+    return "\n\n".join(statements)
 
 
 def create_iterate_config_tables_if_not_exist(conn):
     """
     Create the iterate-config tables if the database predates them (they
     are part of db_schema.sql, so freshly created databases already have
-    them).
+    them). The definitions are read from db_schema.sql.
     """
-    conn.executescript(ITERATE_CONFIG_TABLES_DDL)
-    conn.commit()
+    missing_tables = set(ITERATE_CONFIG_TABLES) - {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table';")
+    }
+    if missing_tables:
+        conn.executescript(get_iterate_config_tables_ddl())
+        conn.commit()
 
 
 def get_iterate_config_id(conn, config_name):
@@ -118,12 +122,7 @@ def delete_config_from_db(conn, config_name):
         )
 
     c = conn.cursor()
-    for table in [
-        "iterate_config_convergence_criteria",
-        "iterate_config_data_links",
-        "iterate_config_steps",
-        "iterate_configs",
-    ]:
+    for table in reversed(ITERATE_CONFIG_TABLES):
         c.execute(
             "DELETE FROM {} WHERE iterate_config_id = ?;".format(table),
             (iterate_config_id,),
