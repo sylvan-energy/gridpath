@@ -99,3 +99,66 @@ file systems.
 If the inputs have already been written and you only want to solve several
 scenarios at once without importing results, :code:`gridpath_run_parallel`
 takes the same CSV format and calls :code:`gridpath_run` for each scenario.
+
+
+.. _iterative-runs-section-ref:
+
+Iterative Multi-Scenario Runs
+=============================
+
+The gridpath_iterate command
+----------------------------
+
+The :code:`gridpath_iterate` command runs a sequence of scenarios
+end-to-end in a loop, feeding selected results from each run into the
+inputs of the next run, until a convergence condition is met or a maximum
+number of cycles is reached. Each run uses the full
+:code:`gridpath_run_e2e` workflow. Typical uses include:
+
+* **Capacity-expansion / resource-adequacy iteration**: a
+  capacity-expansion run passes its capacity decisions (project and/or
+  transmission) to an RA run via new specified-capacity subscenarios; the
+  RA run passes days with unserved energy back to the capacity-expansion
+  run as "stress days" appended to its temporal structure; the loop
+  repeats until, e.g., capacities stop changing and unserved energy is
+  below a threshold.
+* **Base run plus targeted re-run**: a base run over many weather/hydro/
+  availability iterations and subproblems, followed by a second run --
+  set up with the same temporal structure -- that re-runs *only* the
+  conditions in which the base run had unserved energy (via
+  :code:`gridpath_run_e2e`'s temporal-structure CSV overwrite
+  functionality).
+
+*What data is fed between the runs* (data links) and *when the iteration
+stops* (convergence criteria) are both modular and chosen by name in the
+configuration. To see the menu of available types::
+
+    gridpath_iterate --list_options
+
+Configurations are stored in the database (the :code:`iterate_configs`
+family of tables); a JSON file is the authoring format. Load a
+configuration into the database, then run it by name::
+
+    gridpath_iterate --database /PATH/TO/DATABASE --load_config /PATH/TO/CONFIG.json
+    gridpath_iterate --database /PATH/TO/DATABASE --config_name MY_LOOP
+
+Passing both flags loads and runs in one call. Use
+:code:`--list_configs` to see the configurations in the database and
+:code:`--delete_config` to remove one. The number of cycles can be
+overridden per run without modifying the stored configuration::
+
+    gridpath_iterate --database /PATH/TO/DATABASE --config_name MY_LOOP --max_cycles 1
+
+Each cycle clones every step's base scenario (a template that is never
+run itself) to a new scenario named
+:code:`<base_scenario>_<config_name>_c<cycle>`, applies the latest
+data-link outputs, and runs it end-to-end. Re-running a configuration
+requires :code:`--overwrite`, which deletes the previous run's cloned
+scenarios and their results (and, with :code:`--load_config`, replaces a
+stored configuration of the same name).
+
+See :code:`gridpath.iterate.run_iterations` for the configuration format
+and the full behavior, :code:`gridpath.iterate.data_links` and
+:code:`gridpath.iterate.convergence` for how to add new data link and
+convergence criterion types, and :code:`gridpath_iterate --help` for all
+command-line arguments.
