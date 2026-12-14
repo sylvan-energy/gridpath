@@ -156,10 +156,16 @@ class TestGetDatabaseDirectory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             db_path = os.path.join(tmp_dir, "test.db")
             conn = sqlite3.connect(db_path)
-            self.assertEqual(
-                get_database_directory(conn=conn), os.path.realpath(tmp_dir)
-            )
-            conn.close()
+            # Close the connection before comparing: on Windows a failed
+            # assertion would otherwise leave the file open and the
+            # temporary directory could not be removed
+            try:
+                database_directory = get_database_directory(conn=conn)
+            finally:
+                conn.close()
+            # The same directory, however it is spelled (on Windows the
+            # temporary directory may be given by its short 8.3 name)
+            self.assertTrue(os.path.samefile(database_directory, tmp_dir))
 
     def test_in_memory_database_falls_back_to_cwd(self):
         conn = sqlite3.connect(":memory:")
