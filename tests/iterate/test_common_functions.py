@@ -176,12 +176,17 @@ class TestGetDatabaseDirectory(unittest.TestCase):
 class TestLoadPluginModules(unittest.TestCase):
     def test_loads_real_plugins(self):
         modules = load_plugin_modules(
-            plugin_types=["project_specified_capacity", "unserved_energy_to_temporal"],
+            plugin_types=[
+                "project_specified_capacity",
+                "unserved_energy_to_temporal_structure_csv",
+            ],
             package="gridpath.iterate.data_links",
             required_function="apply",
         )
         self.assertTrue(callable(modules["project_specified_capacity"].apply))
-        self.assertTrue(callable(modules["unserved_energy_to_temporal"].apply))
+        self.assertTrue(
+            callable(modules["unserved_energy_to_temporal_structure_csv"].apply)
+        )
 
     def test_unknown_module_raises(self):
         with self.assertRaisesRegex(ValueError, "Unknown module 'no_such_link'"):

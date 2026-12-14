@@ -18,12 +18,12 @@ end-to-end in a loop, feeding selected results from each run into the inputs
 of the next run, until a convergence condition is met or a maximum number of
 cycles is reached.
 
-The canonical use case is iterating between a capacity-expansion scenario and
-a resource-adequacy (e.g. production-cost with outage/weather iterations)
-scenario: the capacity-expansion run passes its capacity decisions to the RA
-run via a new *project_specified_capacity_scenario_id*; the RA run passes,
-say, days with unserved energy back to the capacity-expansion run via a new
-*temporal_scenario_id*; and so on.
+The canonical use case is passing the results of a capacity-expansion
+scenario to production cost or resource-adequacy scenarios: the
+capacity-expansion run passes its capacity decisions to those runs via a new
+*project_specified_capacity_scenario_id*. Another is a base run over many
+weather/hydro/availability iterations followed by a re-run, e.g. with a
+different portfolio, of only the conditions that had unserved energy.
 
 The package is organized as follows:
 

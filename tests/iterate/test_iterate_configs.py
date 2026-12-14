@@ -49,7 +49,12 @@ FULL_CONFIG = {
         {
             "name": "ra",
             "base_scenario": "ra_base",
-            "data_links": [{"type": "unserved_energy_to_temporal", "to_step": "capex"}],
+            "data_links": [
+                {
+                    "type": "unserved_energy_to_temporal_structure_csv",
+                    "to_step": "capex",
+                }
+            ],
         },
     ],
     "convergence": {
@@ -180,7 +185,7 @@ class TestIterateConfigsInDb(unittest.TestCase):
                     "e2e_arguments": [],
                     "data_links": [
                         {
-                            "type": "unserved_energy_to_temporal",
+                            "type": "unserved_energy_to_temporal_structure_csv",
                             "to_step": "capex",
                             "params": {},
                         }

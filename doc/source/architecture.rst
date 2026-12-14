@@ -109,8 +109,6 @@ gridpath.iterate.data_links
 
 .. automodule:: gridpath.iterate.data_links.transmission_specified_capacity
 
-.. automodule:: gridpath.iterate.data_links.unserved_energy_to_temporal
-
 .. automodule:: gridpath.iterate.data_links.unserved_energy_to_temporal_structure_csv
 
 gridpath.iterate.convergence

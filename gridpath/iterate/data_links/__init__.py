@@ -44,7 +44,7 @@ scenarios-table column overrides pointing at the new subscenario(s). The
 orchestrator merges these overrides into the target step's scenario the next
 time that step runs; overrides persist across cycles, so returning an empty
 dictionary means "no change" rather than "revert to base". A link that
-builds on the target's inputs (e.g. appending to its temporal structure)
+builds on the target's inputs (e.g. laying capacities over its specified-capacity rows)
 should start from the value in target_current_overrides when present --
 that's the subscenario the target is actually using -- and fall back to the
 base scenario's column value otherwise. The orchestrator commits the

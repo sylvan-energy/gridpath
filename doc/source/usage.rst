@@ -115,13 +115,12 @@ inputs of the next run, until a convergence condition is met or a maximum
 number of cycles is reached. Each run uses the full
 :code:`gridpath_run_e2e` workflow. Typical uses include:
 
-* **Capacity-expansion / resource-adequacy iteration**: a
-  capacity-expansion run passes its capacity decisions (project and/or
-  transmission) to an RA run via new specified-capacity subscenarios; the
-  RA run passes days with unserved energy back to the capacity-expansion
-  run as "stress days" appended to its temporal structure; the loop
-  repeats until, e.g., capacities stop changing and unserved energy is
-  below a threshold.
+* **Capacity expansion to production cost**: a capacity-expansion run
+  passes its capacity decisions (project and/or transmission) to one or
+  more production cost or resource-adequacy runs -- e.g. one per study
+  year -- via a new specified-capacity subscenario. In those runs, the
+  capacity-expansion run's candidate projects are set up as fixed-capacity
+  projects.
 * **Base run plus targeted re-run**: a base run over many weather/hydro/
   availability iterations and subproblems, followed by a second run --
   set up with the same temporal structure -- that re-runs *only* the

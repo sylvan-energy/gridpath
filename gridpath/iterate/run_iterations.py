@@ -44,8 +44,8 @@ configuration. To see the menu of available types, run:
 The JSON authoring format, e.g.::
 
     {
-      "run_name": "capex_ra_loop",
-      "max_cycles": 5,
+      "run_name": "capex_to_production_cost",
+      "max_cycles": 1,
       "e2e_arguments": ["--scenario_location", "../scenarios",
                         "--solver", "highs"],
       "steps": [
@@ -56,34 +56,37 @@ The JSON authoring format, e.g.::
           "data_links": [
             {
               "type": "project_specified_capacity",
-              "to_step": "resource_adequacy",
-              "params": {}
+              "to_step": ["production_cost_2030", "production_cost_2035"],
+              "params": {"capacity_types": ["gen_new_lin", "stor_new_lin"]}
             }
           ]
         },
         {
-          "name": "resource_adequacy",
-          "base_scenario": "ra_base",
-          "data_links": [
-            {
-              "type": "unserved_energy_to_temporal",
-              "to_step": "capacity_expansion",
-              "params": {"unserved_energy_threshold_mw": 0.0}
-            }
-          ]
+          "name": "production_cost_2030",
+          "base_scenario": "production_cost_2030_base",
+          "data_links": []
+        },
+        {
+          "name": "production_cost_2035",
+          "base_scenario": "production_cost_2035_base",
+          "data_links": []
         }
       ],
       "convergence": {
         "require_all": true,
         "criteria": [
           {
-            "type": "project_capacity",
-            "step": "capacity_expansion",
-            "params": {"capacity_tolerance_mw": 1.0}
+            "type": "unserved_energy",
+            "step": "production_cost_2035",
+            "params": {"unserved_energy_threshold_mwh": 0.01}
           }
         ]
       }
     }
+
+(Here the production cost base scenarios are set up with the
+capacity-expansion scenario's candidate projects as fixed-capacity projects;
+see :mod:`gridpath.iterate.data_links.project_specified_capacity`.)
 
 Configuration keys:
 
@@ -119,9 +122,8 @@ In each cycle, each step's base scenario is cloned to a new scenario named
 applied, and that clone is run end-to-end. Data links are applied right
 after each run, so links to later steps take effect within the same cycle
 and links to earlier steps take effect in the next cycle. Overrides persist
-across cycles: a link that produces no update in some cycle (e.g. no new
-stress days found) leaves its column at the last value rather than
-reverting it to the base scenario's. Besides scenario-column overrides,
+across cycles: a link that produces no update in some cycle leaves its
+column at the last value rather than reverting it to the base scenario's. Besides scenario-column overrides,
 data links can contribute extra gridpath_run_e2e arguments for the target's
 next run (e.g. a temporal-structure CSV overwrite restricting the run to
 the source's unserved-energy conditions) or request that the target's next
@@ -669,8 +671,8 @@ def main(args=None):
 
     # Scenarios-table column overrides accumulated by data links. These
     # persist across cycles (each clone gets the latest override for each
-    # column), so a link that produces no update in some cycle -- e.g. no
-    # new stress days found -- does not revert its column to the base value
+    # column), so a link that produces no update in some cycle does not
+    # revert its column to the base value
     pending_overrides = {step["name"]: {} for step in steps}
     # Extra e2e command-line arguments contributed by data links (e.g. a
     # temporal-structure CSV overwrite), per target step and link type;
