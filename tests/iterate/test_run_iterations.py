@@ -78,7 +78,7 @@ class TestLoadConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             config = load_config(write_json(tmp_dir, MINIMAL_CONFIG_JSON))
         self.assertEqual(config["run_name"], "loop")
-        self.assertEqual(config["max_cycles"], 5)
+        self.assertEqual(config["max_cycles"], 1)
         self.assertEqual(config["e2e_arguments"], [])
         self.assertEqual(config["convergence"]["criteria"], [])
         self.assertTrue(config["convergence"]["require_all"])

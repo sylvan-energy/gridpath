@@ -7315,7 +7315,7 @@ CREATE TABLE iterate_configs
     iterate_config_id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name                    VARCHAR(64) UNIQUE,
     description             VARCHAR(256),
-    max_cycles              INTEGER DEFAULT 5,
+    max_cycles              INTEGER DEFAULT 1,
     convergence_require_all INTEGER DEFAULT 1,
     e2e_arguments           VARCHAR(512)
 );

@@ -65,9 +65,9 @@ FULL_CONFIG = {
         "require_all": False,
         "criteria": [
             {
-                "type": "project_capacity",
+                "type": "unserved_energy",
                 "step": "capex",
-                "params": {"capacity_tolerance_mw": 0.5},
+                "params": {"unserved_energy_threshold_mwh": 0.5},
             },
             {"type": "unserved_energy", "step": "ra"},
         ],
@@ -228,9 +228,9 @@ class TestIterateConfigsInDb(unittest.TestCase):
                 "require_all": False,
                 "criteria": [
                     {
-                        "type": "project_capacity",
+                        "type": "unserved_energy",
                         "step": "capex",
-                        "params": {"capacity_tolerance_mw": 0.5},
+                        "params": {"unserved_energy_threshold_mwh": 0.5},
                     },
                     {"type": "unserved_energy", "step": "ra", "params": {}},
                 ],

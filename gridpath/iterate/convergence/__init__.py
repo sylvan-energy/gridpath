@@ -32,7 +32,8 @@ signature::
         return converged, message  # boolean, str describing the metric
 
 By default a criterion is assumed to compare the two most recent runs (a
-run-to-run criterion, e.g. "capacities stopped changing") and is not
+run-to-run criterion, e.g. "capacities stopped changing"; no such
+criterion is included yet) and is not
 evaluated until the step has run twice. A module may instead declare::
 
     REQUIRES_PREVIOUS_RUN = False

@@ -94,8 +94,9 @@ Configuration keys:
   names of the scenarios and subscenarios the run creates
 * *description*: optional description stored with the config
 * *max_cycles*: the maximum number of full cycles through the steps
-  (default 5); the iteration stops earlier if the convergence criteria are
-  met. The *--max_cycles* command-line argument overrides this per run
+  (default 1, i.e. a single pass that hands results from each step to the
+  next); with more cycles, the iteration stops earlier if the convergence
+  criteria are met. The *--max_cycles* command-line argument overrides this per run
   without modifying the stored config -- e.g. force a single cycle with
   --max_cycles 1, or extend a run that hit the config's limit without
   converging.
@@ -319,7 +320,7 @@ def load_config(config_path):
             "The configuration file must specify a 'run_name' -- it is the "
             "config's unique name in the database."
         )
-    config.setdefault("max_cycles", 5)
+    config.setdefault("max_cycles", 1)
     config.setdefault("e2e_arguments", [])
     config.setdefault("convergence", {})
     config["convergence"].setdefault("criteria", [])

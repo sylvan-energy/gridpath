@@ -14,127 +14,15 @@
 
 import unittest
 
-from gridpath.iterate.convergence import (
-    project_capacity,
-    transmission_capacity,
-    unserved_energy,
-)
+from gridpath.iterate.convergence import unserved_energy
 from tests.iterate.common_fixtures import (
     add_load_balance_result,
-    add_project_period_result,
     add_scenario,
-    add_transmission_period_result,
     build_schema_db,
 )
 
 CURRENT = 1
 PREVIOUS = 2
-
-
-class TestProjectCapacityCriterion(unittest.TestCase):
-    def setUp(self):
-        self.conn = build_schema_db()
-        add_scenario(self.conn, "current")
-        add_scenario(self.conn, "previous")
-
-    def tearDown(self):
-        self.conn.close()
-
-    def check(self, params=None):
-        return project_capacity.check(
-            conn=self.conn,
-            current_scenario_id=CURRENT,
-            previous_scenario_id=PREVIOUS,
-            params={} if params is None else params,
-        )
-
-    def test_identical_capacities_converged(self):
-        for scenario_id in (CURRENT, PREVIOUS):
-            add_project_period_result(self.conn, scenario_id, "Gas", 2020, 10.0)
-            add_project_period_result(
-                self.conn,
-                scenario_id,
-                "Battery",
-                2020,
-                6.0,
-                stor_energy_capacity_mwh=24.0,
-            )
-        converged, message = self.check()
-        self.assertTrue(converged)
-        self.assertIn("0.0000 MW", message)
-
-    def test_capacity_change_beyond_tolerance_not_converged(self):
-        add_project_period_result(self.conn, CURRENT, "Gas", 2020, 12.0)
-        add_project_period_result(self.conn, PREVIOUS, "Gas", 2020, 10.0)
-        converged, message = self.check()
-        self.assertFalse(converged)
-        self.assertIn("2.0000 MW", message)
-        # Within a looser tolerance it converges
-        converged, message = self.check(params={"capacity_tolerance_mw": 2.5})
-        self.assertTrue(converged)
-
-    def test_energy_capacity_change_checked_separately(self):
-        add_project_period_result(
-            self.conn, CURRENT, "Battery", 2020, 6.0, stor_energy_capacity_mwh=30.0
-        )
-        add_project_period_result(
-            self.conn, PREVIOUS, "Battery", 2020, 6.0, stor_energy_capacity_mwh=24.0
-        )
-        converged, _ = self.check()
-        self.assertFalse(converged)
-        converged, _ = self.check(
-            params={"capacity_tolerance_mw": 0.1, "energy_tolerance_mwh": 10.0}
-        )
-        self.assertTrue(converged)
-
-    def test_project_missing_in_one_run_treated_as_zero(self):
-        add_project_period_result(self.conn, CURRENT, "Gas_new", 2020, 30.0)
-        add_project_period_result(self.conn, CURRENT, "Gas", 2020, 10.0)
-        add_project_period_result(self.conn, PREVIOUS, "Gas", 2020, 10.0)
-        converged, message = self.check()
-        self.assertFalse(converged)
-        self.assertIn("30.0000 MW", message)
-
-
-class TestTransmissionCapacityCriterion(unittest.TestCase):
-    def setUp(self):
-        self.conn = build_schema_db()
-        add_scenario(self.conn, "current")
-        add_scenario(self.conn, "previous")
-
-    def tearDown(self):
-        self.conn.close()
-
-    def check(self, params=None):
-        return transmission_capacity.check(
-            conn=self.conn,
-            current_scenario_id=CURRENT,
-            previous_scenario_id=PREVIOUS,
-            params={} if params is None else params,
-        )
-
-    def test_identical_capacities_converged(self):
-        for scenario_id in (CURRENT, PREVIOUS):
-            add_transmission_period_result(
-                self.conn, scenario_id, "Tx1", 2020, -10.0, 10.0
-            )
-        converged, _ = self.check()
-        self.assertTrue(converged)
-
-    def test_min_mw_change_detected(self):
-        # max_mw unchanged; only the min (counterflow) bound moves
-        add_transmission_period_result(self.conn, CURRENT, "Tx1", 2020, -15.0, 10.0)
-        add_transmission_period_result(self.conn, PREVIOUS, "Tx1", 2020, -10.0, 10.0)
-        converged, message = self.check()
-        self.assertFalse(converged)
-        self.assertIn("5.0000 MW", message)
-        converged, _ = self.check(params={"capacity_tolerance_mw": 6.0})
-        self.assertTrue(converged)
-
-    def test_line_missing_in_one_run_treated_as_zero(self):
-        add_transmission_period_result(self.conn, CURRENT, "Tx_new", 2020, -3.0, 3.0)
-        converged, _ = self.check()
-        self.assertFalse(converged)
 
 
 class TestUnservedEnergyCriterion(unittest.TestCase):

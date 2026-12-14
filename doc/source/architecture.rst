@@ -115,10 +115,6 @@ gridpath.iterate.convergence
 ============================
 .. automodule:: gridpath.iterate.convergence
 
-.. automodule:: gridpath.iterate.convergence.project_capacity
-
-.. automodule:: gridpath.iterate.convergence.transmission_capacity
-
 .. automodule:: gridpath.iterate.convergence.unserved_energy
 
 gridpath.iterate.iterate_configs
