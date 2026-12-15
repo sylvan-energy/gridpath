@@ -43,6 +43,8 @@ GridPath's functionality is provided by dedicated commands, including:
   gridpath_run_e2e           run the end-to-end workflow
   gridpath_iterate           run scenarios end-to-end in a loop, passing
                              results between them, until convergence
+  gridpath_pass_results      pass results from one scenario to the inputs
+                             of another, without running anything
   gridpath_import_results    import scenario results into the database
   gridpath_process_results   post-process scenario results
 

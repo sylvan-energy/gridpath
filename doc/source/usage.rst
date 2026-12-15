@@ -161,3 +161,32 @@ and the full behavior, :code:`gridpath.iterate.data_links` and
 :code:`gridpath.iterate.convergence` for how to add new data link and
 convergence criterion types, and :code:`gridpath_iterate --help` for all
 command-line arguments.
+
+The gridpath_pass_results command
+---------------------------------
+
+The :code:`gridpath_pass_results` command does only the "pass" step of
+:code:`gridpath_iterate`: it applies one or more data links once, from a
+scenario whose results are already in the database to another scenario,
+and runs nothing. Use it when the source scenario is already solved -- e.g.
+a long capacity-expansion run -- and you want to run the receiving scenario
+yourself::
+
+    gridpath_pass_results --database /PATH/TO/DATABASE \
+        --from_scenario CAPEX_SCENARIO --to_scenario PRODUCTION_COST_SCENARIO \
+        --link project_specified_capacity \
+        --params '{"capacity_types": ["gen_new_lin", "stor_new_lin"]}' \
+        --link transmission_specified_capacity \
+        --new_scenario PRODUCTION_COST_SCENARIO_W_CAPEX_BUILD
+
+Neither scenario is modified. The links create new subscenarios (named
+:code:`<name>_from_<source scenario>`; see :code:`--name`), and
+:code:`--new_scenario` creates a copy of the receiving scenario that uses
+them. Without :code:`--new_scenario`, the command prints the new
+subscenario IDs for you to use in a scenario of your own. Each
+:code:`--params` belongs to the :code:`--link` before it. For links that
+change how the receiving scenario is run rather than its inputs (the
+unserved-energy conditions re-run), the command prints the
+:code:`gridpath_run_e2e` arguments to use. See
+:code:`gridpath.iterate.pass_results` and
+:code:`gridpath_pass_results --help`.

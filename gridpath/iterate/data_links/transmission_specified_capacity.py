@@ -70,6 +70,7 @@ from gridpath.iterate.common_functions import (
     create_subscenario,
     delete_unused_run_subscenarios,
     get_period_map,
+    get_run_description,
     get_run_subscenario_name,
     get_scenario_row,
     overlay_period_results,
@@ -235,8 +236,9 @@ def apply(
             source_scenario_name=source_scenario_name,
         ),
         description="Transmission capacities from scenario '{}' created by "
-        "gridpath_iterate run '{}', cycle {}.".format(
-            source_scenario_name, run_name, cycle
+        "{}.".format(
+            source_scenario_name,
+            get_run_description(run_name=run_name, cycle=cycle),
         ),
     )
     c.executemany(

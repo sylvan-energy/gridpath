@@ -89,6 +89,7 @@ import os
 
 from gridpath.iterate.common_functions import (
     get_database_directory,
+    get_run_subscenario_name,
     get_scenario_row,
 )
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
@@ -214,8 +215,12 @@ def apply(
         csv_directory = get_database_directory(conn=conn)
     csv_path = os.path.join(
         csv_directory,
-        "{}_cycle{}_from_{}_temporal_structure.csv".format(
-            run_name, cycle, source_scenario_name
+        "{}_temporal_structure.csv".format(
+            get_run_subscenario_name(
+                run_name=run_name,
+                cycle=cycle,
+                source_scenario_name=source_scenario_name,
+            )
         ),
     )
 

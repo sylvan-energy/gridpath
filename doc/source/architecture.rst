@@ -101,6 +101,10 @@ gridpath.iterate.run_iterations
 ===============================
 .. automodule:: gridpath.iterate.run_iterations
 
+gridpath.iterate.pass_results
+=============================
+.. automodule:: gridpath.iterate.pass_results
+
 gridpath.iterate.data_links
 ===========================
 .. automodule:: gridpath.iterate.data_links
