@@ -7293,6 +7293,75 @@ CREATE TABLE scenarios
 -- Project operational chars ID and fuel ID
 
 
+---------------------------------
+-- -- ITERATE CONFIGURATIONS -- --
+---------------------------------
+
+-- Configurations for the gridpath_iterate command: which scenarios to run
+-- in a loop, what data to feed between them (data links), and when to stop
+-- (convergence criteria). Data link and convergence criterion types are the
+-- module names in gridpath/iterate/data_links/ and gridpath/iterate/
+-- convergence/ respectively (see gridpath_iterate --list_options); their
+-- type-specific params are stored as JSON strings since each type defines
+-- its own parameters. The e2e_arguments columns hold JSON arrays of
+-- command-line arguments passed to gridpath_run_e2e.
+-- NOTE: gridpath/iterate/iterate_configs.py reads these CREATE TABLE
+-- statements from this file to add the tables to pre-existing databases on
+-- first use, so this is their only definition. It finds each statement by
+-- its "CREATE TABLE <name>" line and the closing ");" on a line of its own.
+DROP TABLE IF EXISTS iterate_configs;
+CREATE TABLE iterate_configs
+(
+    iterate_config_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                    VARCHAR(64) UNIQUE,
+    description             VARCHAR(256),
+    max_cycles              INTEGER DEFAULT 1,
+    convergence_require_all INTEGER DEFAULT 1,
+    e2e_arguments           VARCHAR(512)
+);
+
+DROP TABLE IF EXISTS iterate_config_steps;
+CREATE TABLE iterate_config_steps
+(
+    iterate_config_id INTEGER,
+    step_order        INTEGER     NOT NULL, -- execution order within a cycle
+    step              VARCHAR(64) NOT NULL,
+    base_scenario     VARCHAR(64) NOT NULL, -- scenario_name in the scenarios table
+    e2e_arguments     VARCHAR(512),
+    PRIMARY KEY (iterate_config_id, step),
+    UNIQUE (iterate_config_id, step_order),
+    FOREIGN KEY (iterate_config_id) REFERENCES iterate_configs
+        (iterate_config_id)
+);
+
+DROP TABLE IF EXISTS iterate_config_data_links;
+CREATE TABLE iterate_config_data_links
+(
+    iterate_config_id INTEGER,
+    from_step         VARCHAR(64) NOT NULL,
+    data_link_order   INTEGER     NOT NULL, -- application order within the step
+    data_link_type    VARCHAR(64) NOT NULL,
+    to_step           VARCHAR(64) NOT NULL,
+    params            VARCHAR(1024), -- JSON object; see the data link module
+    PRIMARY KEY (iterate_config_id, from_step, data_link_order),
+    FOREIGN KEY (iterate_config_id, from_step) REFERENCES
+        iterate_config_steps (iterate_config_id, step)
+);
+
+DROP TABLE IF EXISTS iterate_config_convergence_criteria;
+CREATE TABLE iterate_config_convergence_criteria
+(
+    iterate_config_id INTEGER,
+    criterion_order   INTEGER     NOT NULL,
+    criterion_type    VARCHAR(64) NOT NULL,
+    step              VARCHAR(64) NOT NULL,
+    params            VARCHAR(1024), -- JSON object; see the criterion module
+    PRIMARY KEY (iterate_config_id, criterion_order),
+    FOREIGN KEY (iterate_config_id, step) REFERENCES
+        iterate_config_steps (iterate_config_id, step)
+);
+
+
 -------------------
 -- -- RESULTS -- --
 -------------------
