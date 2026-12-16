@@ -358,21 +358,22 @@ class TestPassResults(unittest.TestCase):
                 "pcm_conditions",
             ]
         )
-        # SQLite reports the database's resolved path, so on macOS (where
-        # the temporary folder /var/... is a symlink to /private/var/...)
-        # the CSV lands under the resolved folder
+        # The CSV goes next to the database, but SQLite may spell that
+        # folder differently from tempfile (macOS resolves the /var ->
+        # /private/var symlink; Windows can keep an 8.3 short name such as
+        # RUNNER~1), so compare the file itself rather than the path string
         csv_path = os.path.join(
-            os.path.realpath(self.tmp_dir.name),
-            "pass_from_capex_temporal_structure.csv",
+            self.tmp_dir.name, "pass_from_capex_temporal_structure.csv"
         )
         self.assertEqual(
-            result["e2e_arguments"],
+            result["e2e_arguments"][:2],
             [
                 "--temporal_structure_csv_overwrite",
                 "--temporal_structure_csv_path",
-                csv_path,
             ],
         )
+        self.assertEqual(len(result["e2e_arguments"]), 3)
+        self.assertTrue(os.path.samefile(result["e2e_arguments"][2], csv_path))
         with open(csv_path, "r") as f:
             self.assertEqual(len(list(csv.DictReader(f))), 1)
         self.assertFalse(result["skip"])
