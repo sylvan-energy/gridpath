@@ -101,6 +101,138 @@ scenarios at once without importing results, :code:`gridpath_run_parallel`
 takes the same CSV format and calls :code:`gridpath_run` for each scenario.
 
 
+.. _problem-scaling-section-ref:
+
+Problem Scaling
+===============
+
+GridPath's inputs are in MW and MWh, dollars, MMBtu and tonnes of CO2, so a
+problem can have numbers that are many orders of magnitude apart: e.g.,
+capital costs of millions of dollars per MW and penalties of billions of
+dollars in the objective function next to constraint coefficients close to 1.
+Solvers are slower and less reliable on such problems. There are three tools
+for dealing with this, to be tried in this order.
+
+Checking the numerics of a problem
+----------------------------------
+
+The :code:`gridpath_numerics_report` command builds the problems of a
+scenario from its input files, without solving them, and reports the ranges
+of the constraint matrix coefficients, the objective function coefficients,
+the right-hand sides and the variable bounds, along with the constraints and
+variables that the smallest and largest values come from::
+
+    gridpath_numerics_report --scenario SCENARIO_NAME
+    --scenario_location /PATH/TO/SCENARIO
+
+As a rule of thumb, ranges of more than about six orders of magnitude are
+worth a look. Very large penalty costs (e.g., for unserved energy) are a
+common cause and are often larger than they need to be.
+
+Scaling options of the solver
+-----------------------------
+
+Solvers scale the problem internally, and some let the user scale the
+objective function and the bounds on top of that. This does not change the
+GridPath inputs or results, so try it first. With HiGHS, the
+:code:`user_objective_scale` and :code:`user_bound_scale` options multiply the
+objective function and the right-hand sides and bounds by 2 to the power of
+the option's value; e.g., a :code:`user_objective_scale` of -20 is close to
+expressing all costs in millions of dollars. The options are given like any
+other solver option, in the scenario's solver options
+(:code:`inputs_options_solver` table). In our tests on a multi-period
+capacity-expansion problem, an objective scale between -8 and -20 reduced the
+number of simplex iterations by about as much as rescaling the inputs did,
+while a bound scale did not help.
+
+Units scaling
+-------------
+
+If the solver's own options are not enough, GridPath can write the scenario's
+inputs in units other than the native ones, e.g., in GW and millions of
+dollars, so that the problem the solver gets is in those units. The scale is
+part of the scenario definition: select a :code:`units_scaling_options_id`
+for the scenario and give a scale factor for one or more of the scaling
+metrics in the :code:`inputs_options_units_scaling` table:
+
++-------------------+-------------------------------------------------------+
+| Metric            | What it scales                                        |
++===================+=======================================================+
+| :code:`power`     | Power and energy (MW, MWh, MWs). Time is never        |
+|                   | rescaled, so power and energy share a scale factor.   |
++-------------------+-------------------------------------------------------+
+| :code:`cost`      | Costs and revenues (dollars).                         |
++-------------------+-------------------------------------------------------+
+| :code:`fuel`      | Fuel energy (MMBtu or the fuel unit).                 |
++-------------------+-------------------------------------------------------+
+| :code:`emissions` | Carbon emissions and carbon credits (tonnes of CO2).  |
++-------------------+-------------------------------------------------------+
+| :code:`water`     | Water volume (and flows, which are volume per         |
+|                   | second).                                              |
++-------------------+-------------------------------------------------------+
+
+A scale factor of 1000 for :code:`power` means the problem is solved in units
+of 1000 MW. Metrics that are not given a factor are left in native units. A
+quantity is rescaled according to its unit, e.g., a heat rate in MMBtu per
+MWh by the :code:`fuel` and :code:`power` factors, so scaling
+:code:`power` without scaling :code:`fuel` by a similar factor makes the heat
+rate coefficients larger; :code:`gridpath_numerics_report` shows the effect of
+a choice of factors on the scaled problem.
+
+Nothing about the scaling is hidden inside the solve:
+
+#. :code:`gridpath_get_inputs` (and :code:`gridpath_run_e2e`) write the input
+   .tab files in the scaled units and write the scale factors to a
+   :code:`units_scaling.csv` file next to each :code:`inputs` directory (i.e.,
+   in the scenario directory if the scenario is a single problem). With the
+   :code:`--keep_native_inputs` option, the native-units files are also kept,
+   in an :code:`inputs_native` directory next to each :code:`inputs`
+   directory, so that the two can be compared.
+#. The problem is built from the .tab files as usual, so the problem files
+   and the solver log are in the scaled units too.
+#. When the results of a problem that has a :code:`units_scaling.csv` file
+   are saved, the results CSV files and the objective function value are
+   converted back to native units. The results that are
+   imported into the database are therefore always in native units and can be
+   compared directly with those of an unscaled scenario.
+
+How a column is rescaled is determined by the units registry
+(:code:`gridpath/auxiliary/units_registry.csv`), which gives the unit of
+every column of every input and results file as a product of powers of the
+scaling metrics. Because a wrong or missing unit would silently change the
+problem that is solved, GridPath refuses to scale a scenario, with an error
+that names the file or column, if
+
+* an input file, a results file or one of their columns is not in the
+  registry; or
+* an input column has values to rescale but its unit has not been *verified*:
+  the registry scan (:code:`tests/scan_units_scaling.py`) builds every example
+  problem in native and in scaled units and checks that the scaled problem is
+  an exact rescaling of the native one, and a column's unit is only verified
+  if the column's values make it into one of those problems.
+
+Functionality that is not in the registry yet can be added by adding its
+columns to the registry and an example that uses them. Results columns whose
+unit could not be verified by comparing the examples' results in native and
+in scaled units (those that are zero or empty in all the examples) are
+converted with the unit in the registry, with a warning.
+
+Other things to be aware of:
+
+* The unit of a generic policy requirement depends on what contributes to
+  the policy: it is taken to be an emissions unit if projects contribute
+  their emissions or transmission lines or markets their import emissions,
+  and a power/energy unit otherwise. A policy with contributions of both
+  kinds cannot be rescaled.
+* Scale factors that are powers of 10 change the last digits of the inputs
+  (0.1 is not a binary fraction), so solutions of a scaled and an unscaled
+  scenario can differ within the solver's tolerances; where the problem has
+  several optimal solutions, the solver may return a different one.
+* The pass-through inputs that a stage writes for the next stage are in the
+  scaled units, like the other inputs.
+
+
+
 .. _iterative-runs-section-ref:
 
 Iterative Multi-Scenario Runs
