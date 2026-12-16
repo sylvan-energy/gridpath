@@ -41,6 +41,8 @@ import unittest
 from db import create_database
 from db.utilities import port_csvs_to_db, scenario
 from gridpath.iterate.common_functions import create_scenario_variant
+from gridpath import run_end_to_end
+from gridpath.iterate.pass_results import main as pass_results
 from gridpath.iterate.run_iterations import main as run_iterations
 
 REPO_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -426,6 +428,69 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
             lines = f.read().splitlines()
         self.assertEqual(len(lines), 4)
 
+    def test_manual_pass_gives_the_same_inputs_and_solution(self):
+        # gridpath_pass_results from the solved capacity-expansion scenario
+        # to the production cost base, then an ordinary run of the result
+        capex_name = self.history["capacity_expansion"][-1]["scenario_name"]
+        manual_scenario = "production_cost_from_manual_pass"
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pass_results(
+                [
+                    "--database",
+                    self.db_path,
+                    "--from_scenario",
+                    capex_name,
+                    "--to_scenario",
+                    PRODUCTION_COST_BASE,
+                    "--link",
+                    "project_specified_capacity",
+                    "--name",
+                    "manual",
+                    "--new_scenario",
+                    manual_scenario,
+                ]
+            )
+            run_end_to_end.main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--scenario",
+                    manual_scenario,
+                    "--scenario_location",
+                    self.scenario_location,
+                    "--quiet",
+                    "--mute_solver_output",
+                ]
+            )
+
+        # The same inputs as the loop's pass created ...
+        inputs_sql = (
+            "SELECT * FROM inputs_project_specified_capacity "
+            "WHERE project_specified_capacity_scenario_id = ("
+            "SELECT project_specified_capacity_scenario_id FROM scenarios "
+            "WHERE scenario_id = ?) ORDER BY project, period;"
+        )
+        manual_inputs, loop_inputs = (
+            [row[1:] for row in self.query(inputs_sql, (scenario_id,))]
+            for scenario_id in (result["new_scenario_id"], self.pcm_id)
+        )
+        self.assertTrue(manual_inputs)
+        self.assertEqual(manual_inputs, loop_inputs)
+        # ... in a subscenario of its own, named for the manual pass
+        self.assertEqual(
+            self.query(
+                "SELECT name FROM subscenarios_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ?;",
+                (result["column_overrides"]["project_specified_capacity_scenario_id"],),
+            ),
+            [("manual_from_{}".format(capex_name),)],
+        )
+        # ... and the same solution
+        self.assertEqual(
+            self.get_capacities(result["new_scenario_id"]),
+            self.get_capacities(self.capex_id),
+        )
+
     def test_z_rerun_needs_overwrite_and_leaves_nothing_behind(self):
         # (Named to run last: it replaces the first run's scenarios.)
         # Without --overwrite, a re-run stops at the first existing scenario
@@ -463,6 +528,18 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
                 (first_capacity_id,),
             ),
             [(0,)],
+        )
+        # What a manual pass (gridpath_pass_results) created is not the
+        # run's to delete
+        self.assertEqual(
+            self.query(
+                "SELECT COUNT(*) FROM subscenarios_project_specified_capacity "
+                "WHERE name LIKE 'manual_from_%';"
+            ),
+            self.query(
+                "SELECT COUNT(*) FROM scenarios "
+                "WHERE scenario_name = 'production_cost_from_manual_pass';"
+            ),
         )
         # The base subscenario is untouched, and the log holds one run
         self.assertEqual(

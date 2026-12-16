@@ -158,11 +158,29 @@ def get_variant_scenario_name(base_scenario_name, run_name, cycle):
 
 def get_run_subscenario_name(run_name, cycle, source_scenario_name):
     """
-    :return: the name data links give the subscenarios they create, which
-        identifies the run that created them (see
-        delete_unused_run_subscenarios)
+    :return: the name data links give the subscenarios (and files) they
+        create. In a gridpath_iterate run it identifies the run and cycle
+        that created them (see delete_unused_run_subscenarios); in a
+        one-off gridpath_pass_results call there is no cycle (None) and the
+        name is the user's label and the source scenario, which
+        gridpath_iterate --overwrite never deletes.
     """
+    if cycle is None:
+        return "{}_from_{}".format(run_name, source_scenario_name)
+
     return "{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name)
+
+
+def get_run_description(run_name, cycle):
+    """
+    :return: how a data link's subscenario description names what created
+        it: a gridpath_iterate run and cycle, or a one-off
+        gridpath_pass_results call (cycle None)
+    """
+    if cycle is None:
+        return "gridpath_pass_results '{}'".format(run_name)
+
+    return "gridpath_iterate run '{}', cycle {}".format(run_name, cycle)
 
 
 def delete_run_scenarios(conn, run_name, base_scenario_names):

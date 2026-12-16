@@ -29,7 +29,8 @@ following signature::
                                     # overrides currently in effect for the
                                     # target step (from earlier cycles/links)
         run_name,                   # the iterate run's name (for naming)
-        cycle,                      # the current cycle number (for naming)
+        cycle,                      # the current cycle number (for naming);
+                                    # None in a gridpath_pass_results call
         params,                     # dict; link-specific parameters from
                                     # the config file (may be empty)
         quiet,                      # boolean; suppress printing if True
@@ -95,6 +96,14 @@ created in earlier runs of the config and that no scenario uses any more
 gridpath.iterate.common_functions.get_run_subscenario_name and use
 delete_unused_run_subscenarios). The orchestrator calls it when a config is
 re-run with --overwrite, so that re-runs do not pile up subscenarios.
+
+The same modules serve *gridpath_pass_results*
+(:mod:`gridpath.iterate.pass_results`), which applies links once between two
+existing scenarios without running anything. It calls apply() with the
+user's label as run_name, cycle=None, and the overrides of the links applied
+before it in the same call as target_current_overrides; name what the link
+creates with get_run_subscenario_name and get_run_description so that both
+cases are handled.
 
 To add a new link type, add a module here implementing apply() and reference
 its module name as the "type" of a data link in the iterate config file.
