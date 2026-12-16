@@ -23,7 +23,7 @@ decoupled from operational timepoints.
 import csv
 import os.path
 
-from pyomo.environ import Set, Param, NonNegativeReals
+from pyomo.environ import Set, Param, Reals
 
 from gridpath.auxiliary.db_interface import directories_to_db_values
 
@@ -40,7 +40,7 @@ def add_model_components(
 ):
     m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE = Set(dimen=6)
     m.exceedance_cap_fac = Param(
-        m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE, within=NonNegativeReals
+        m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE, within=Reals
     )
 
 
