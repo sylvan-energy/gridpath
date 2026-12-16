@@ -358,8 +358,12 @@ class TestPassResults(unittest.TestCase):
                 "pcm_conditions",
             ]
         )
+        # SQLite reports the database's resolved path, so on macOS (where
+        # the temporary folder /var/... is a symlink to /private/var/...)
+        # the CSV lands under the resolved folder
         csv_path = os.path.join(
-            self.tmp_dir.name, "pass_from_capex_temporal_structure.csv"
+            os.path.realpath(self.tmp_dir.name),
+            "pass_from_capex_temporal_structure.csv",
         )
         self.assertEqual(
             result["e2e_arguments"],
