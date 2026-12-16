@@ -1,0 +1,1 @@
+Power in GW (scale factor 1,000), costs in millions of dollars (scale factor 1,000,000) and fuel in thousands of MMBtu (scale factor 1,000)

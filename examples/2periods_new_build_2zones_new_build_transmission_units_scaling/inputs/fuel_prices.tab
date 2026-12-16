@@ -1,0 +1,7 @@
+fuel	period	month	fuel_price_per_mmbtu
+Coal	2020	1	0.004
+Gas	2020	1	0.005
+Uranium	2020	1	0.002
+Coal	2030	1	0.004
+Gas	2030	1	0.005
+Uranium	2030	1	0.002
