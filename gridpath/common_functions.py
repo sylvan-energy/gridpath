@@ -200,6 +200,16 @@ def get_get_inputs_parser():
         default=1,
         help="Get inputs for n subproblems in parallel.",
     )
+    parser.add_argument(
+        "--keep_native_inputs",
+        default=False,
+        action="store_true",
+        help="For scenarios solved in scaled units (scenarios with a "
+        "units_scaling_options_id): also keep the input files in native "
+        "units, in an 'inputs_native' directory next to each 'inputs' "
+        "directory, for comparison with the rescaled files. The files in "
+        "'inputs_native' are not used by the model.",
+    )
 
     return parser
 

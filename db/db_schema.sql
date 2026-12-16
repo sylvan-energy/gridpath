@@ -6950,6 +6950,7 @@ CREATE TABLE scenarios
     water_powerhouse_scenario_id                                INTEGER,
     tuning_scenario_id                                          INTEGER,
     solver_options_id                                           INTEGER,
+    units_scaling_options_id                                    INTEGER,
     FOREIGN KEY (validation_status_id) REFERENCES
         mod_validation_status_types (validation_status_id),
     FOREIGN KEY (run_status_id) REFERENCES mod_run_status_types (run_status_id),
@@ -7272,7 +7273,9 @@ CREATE TABLE scenarios
     FOREIGN KEY (tuning_scenario_id) REFERENCES
         subscenarios_tuning (tuning_scenario_id),
     FOREIGN KEY (solver_options_id)
-        REFERENCES subscenarios_options_solver (solver_options_id)
+        REFERENCES subscenarios_options_solver (solver_options_id),
+    FOREIGN KEY (units_scaling_options_id)
+        REFERENCES subscenarios_options_units_scaling (units_scaling_options_id)
 );
 
 --------------------------
@@ -9817,6 +9820,35 @@ CREATE TABLE inputs_options_solver
         REFERENCES subscenarios_options_solver (solver_options_id)
 );
 
+-- Units scaling: solve the scenario in units other than the native ones
+-- (MW/MWh, USD, MMBtu, tonnes CO2, the water volume unit). The scale_factor
+-- is the size of the scaled unit in native units, e.g. 1000 for the 'power'
+-- metric to solve in GW/GWh and 1000000 for the 'cost' metric to solve in
+-- millions of USD. Metrics that are not listed are not rescaled. The input
+-- .tab files are rescaled when they are written; results are converted back
+-- to native units before they are imported, so the database always holds
+-- native units. See gridpath/auxiliary/units_scaling.py.
+DROP TABLE IF EXISTS subscenarios_options_units_scaling;
+CREATE TABLE subscenarios_options_units_scaling
+(
+    units_scaling_options_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                     VARCHAR(32),
+    description              VARCHAR(128)
+);
+
+DROP TABLE IF EXISTS inputs_options_units_scaling;
+CREATE TABLE inputs_options_units_scaling
+(
+    units_scaling_options_id INTEGER,
+    metric                   VARCHAR(32) CHECK (metric IN
+                                                ('power', 'cost', 'fuel',
+                                                 'emissions', 'water')),
+    scale_factor             FLOAT CHECK (scale_factor > 0),
+    PRIMARY KEY (units_scaling_options_id, metric),
+    FOREIGN KEY (units_scaling_options_id)
+        REFERENCES subscenarios_options_units_scaling (units_scaling_options_id)
+);
+
 -- Views
 DROP VIEW IF EXISTS scenarios_view;
 CREATE VIEW scenarios_view
@@ -10379,7 +10411,11 @@ SELECT scenario_id,
               scenarios.tuning_scenario_id)                                          AS tuning,
        (SELECT name
         FROM subscenarios_options_solver
-        WHERE solver_options_id = scenarios.solver_options_id)                       as solver
+        WHERE solver_options_id = scenarios.solver_options_id)                       as solver,
+       (SELECT name
+        FROM subscenarios_options_units_scaling
+        WHERE units_scaling_options_id =
+              scenarios.units_scaling_options_id)                                    AS units_scaling
 FROM scenarios;
 
 

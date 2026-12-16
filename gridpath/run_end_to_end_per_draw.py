@@ -570,6 +570,7 @@ def run_end_to_end_per_draw(args, parsed_args):
                 db_path=db_path,
                 n_parallel_subproblems=int(parsed_args.n_parallel_get_inputs),
                 delete_prior_aux=False,
+                keep_native_inputs=parsed_args.keep_native_inputs,
             )
             run_scenario.run_scenario(
                 scenario_directory=scenario_directory,
