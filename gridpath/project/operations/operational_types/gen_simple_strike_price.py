@@ -65,6 +65,7 @@ zone, and any market transactions are decided by the market modules.
 
 """
 
+import math
 import os.path
 import warnings
 from pyomo.environ import (
@@ -102,6 +103,10 @@ from gridpath.project.operations.operational_types.common_functions import (
     load_optype_model_data,
     validate_opchars,
 )
+
+# The marginal cost and the market price are taken to be equal if they are
+# within this relative tolerance of each other
+EQUAL_COST_RELATIVE_TOLERANCE = 1e-9
 
 
 def add_model_components(
@@ -550,12 +555,16 @@ def online_init(mod, prj, tmp):
     marginal_cost = mod.GenSimpleStrikePrice_Marginal_Cost_per_MWh[prj, tmp]
     price = mod.market_price[mod.gen_simple_strike_price_market[prj], tmp]
 
-    if marginal_cost < price:
-        return 1
-    elif marginal_cost > price:
-        return 0
-    else:
+    # The marginal cost is a sum of products of inputs, so compare with a
+    # tolerance: floating-point rounding must not break a tie (it would,
+    # e.g., when the inputs are in rescaled units; see
+    # gridpath.auxiliary.units_scaling)
+    if math.isclose(marginal_cost, price, rel_tol=EQUAL_COST_RELATIVE_TOLERANCE):
         return mod.gen_simple_strike_price_dispatch_at_equal_cost[prj]
+    elif marginal_cost < price:
+        return 1
+    else:
+        return 0
 
 
 # Operational Type Methods
