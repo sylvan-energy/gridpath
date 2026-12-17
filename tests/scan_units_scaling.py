@@ -176,6 +176,10 @@ COEFFICIENT_TOLERANCE = 1e-9
 # Relative tolerances on the objective function and results values in the
 # solve mode
 OBJECTIVE_TOLERANCE = 1e-6
+# GridPath rounds the objective function value of the scenarios in the
+# examples directory to two decimals; the scaled copies are solved elsewhere,
+# so are not rounded
+OBJECTIVE_ABSOLUTE_TOLERANCE = 6e-3
 RESULTS_TOLERANCE = 1e-5
 RATIO_TOLERANCE = 3e-4
 
@@ -1195,7 +1199,7 @@ def solve_check_scenario(arguments):
                     native_objective,
                     scaled_objectives[results_directory],
                     rel_tol=OBJECTIVE_TOLERANCE,
-                    abs_tol=1e-3,
+                    abs_tol=OBJECTIVE_ABSOLUTE_TOLERANCE,
                 ):
                     outcome["failures"].append(
                         f"{results_directory}: objective function value "

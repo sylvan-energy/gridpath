@@ -665,7 +665,7 @@ input,reservoir_target_starting_volumes.tab,timepoint,1,
 input,reservoir_target_starting_volumes.tab,reservoir_target_starting_volume,water,1
 input,reservoir_volume_to_elevation_curves.tab,reservoir,1,
 input,reservoir_volume_to_elevation_curves.tab,segment,1,
-input,reservoir_volume_to_elevation_curves.tab,volume_to_elevation_slope,1/water,1
+input,reservoir_volume_to_elevation_curves.tab,volume_to_elevation_slope,1/water,0
 input,reservoir_volume_to_elevation_curves.tab,volume_to_elevation_intercept,1,
 input,spec_capacity_period_params.tab,project,1,
 input,spec_capacity_period_params.tab,period,1,
