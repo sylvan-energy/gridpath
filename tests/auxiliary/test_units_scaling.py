@@ -229,6 +229,20 @@ class TestUnits(UnitsScalingTestCase):
 
 
 class TestRegistry(unittest.TestCase):
+    def test_registry_is_packaged(self):
+        """
+        The registry is a data file, which only ships with the package if
+        MANIFEST.in lists it; without it, units scaling fails in an
+        installed (not editable) GridPath.
+        """
+        registry_path = os.path.relpath(
+            units_scaling.UNITS_REGISTRY_FILE,
+            os.path.dirname(os.path.dirname(os.path.dirname(units_scaling.__file__))),
+        ).replace(os.sep, "/")
+        self.assertEqual(registry_path, "gridpath/auxiliary/units_registry.csv")
+        with open(os.path.join(REPO_DIRECTORY, "MANIFEST.in")) as f:
+            self.assertIn(f"include {registry_path}", f.read().splitlines())
+
     def test_registry_is_well_formed(self):
         """
         Every unit in the registry is a product of powers of the scaling
