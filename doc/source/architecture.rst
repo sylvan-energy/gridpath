@@ -93,6 +93,14 @@ gridpath.scenario_directory_cleanup
 ===================================
 .. automodule:: gridpath.scenario_directory_cleanup
 
+gridpath.numerics_report
+========================
+.. automodule:: gridpath.numerics_report
+
+gridpath.auxiliary.units_scaling
+================================
+.. automodule:: gridpath.auxiliary.units_scaling
+
 
 Iterative Multi-Scenario Runs
 *****************************

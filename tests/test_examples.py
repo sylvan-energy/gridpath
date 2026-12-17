@@ -34,6 +34,7 @@ from gridpath import (
     run_scenario,
     validate_inputs,
 )
+from gridpath.auxiliary.units_scaling import read_units_scaling_file
 from gridpath.scenario_directory_cleanup import CLEANUP_MARKER_FILENAME
 from db import create_database
 from db.common_functions import connect_to_database
@@ -338,6 +339,16 @@ class TestExamples(unittest.TestCase):
         scenario_name = "test"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
 
+    def test_example_test_w_project_curtailment_cost(self):
+        """
+        Check validation and objective function value of
+        "test_w_project_curtailment_cost" example: same as "test", but with a
+        cost on Wind's curtailment
+        :return:
+        """
+        scenario_name = "test_w_project_curtailment_cost"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
     def test_example_test_no_overgen_allowed(self):
         """
         Check validation and objective function value of
@@ -585,6 +596,62 @@ class TestExamples(unittest.TestCase):
         """
         scenario_name = "2periods_new_build_2zones_new_build_transmission"
         self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+    def test_example_2periods_new_build_2zones_new_build_transmission_units_scaling(
+        self,
+    ):
+        """
+        Check validation and objective function value of
+        "2periods_new_build_2zones_new_build_transmission_units_scaling"
+        example: same as "2periods_new_build_2zones_new_build_transmission",
+        but solved in GW, millions of dollars and thousands of MMBtu (units
+        scaling options),
+        so its inputs are written in those units. The results and the
+        objective function value are converted back to native units, so the
+        objective function value and the results imported into the database
+        are the same as for the native-units scenario.
+        :return:
+        """
+        scenario_name = "2periods_new_build_2zones_new_build_transmission_units_scaling"
+        self.validate_and_test_example_generic(scenario_name=scenario_name)
+
+        # The scenario was solved in the scaled units
+        scenario_directory = os.path.join(EXAMPLES_DIRECTORY, scenario_name)
+        self.assertEqual(
+            read_units_scaling_file(scenario_directory),
+            {"power": 1e3, "cost": 1e6, "fuel": 1e3, "emissions": 1, "water": 1},
+        )
+        # The inputs are in GW and millions of dollars: Coal's 6 MW are
+        # 0.006 GW and the new transmission line's $10/MW-yr are 0.01
+        # million dollars per GW-yr
+        spec_capacity = pd.read_csv(
+            os.path.join(
+                scenario_directory, "inputs", "spec_capacity_period_params.tab"
+            ),
+            sep="\t",
+        ).set_index(["project", "period"])
+        self.assertAlmostEqual(
+            spec_capacity.loc[("Coal", 2020), "specified_capacity_mw"], 0.006, places=12
+        )
+        tx_costs = pd.read_csv(
+            os.path.join(
+                scenario_directory, "inputs", "new_build_transmission_vintage_costs.tab"
+            ),
+            sep="\t",
+        ).set_index(["transmission_line", "vintage"])
+        self.assertAlmostEqual(
+            tx_costs.loc[("Tx_new", 2020), "tx_annualized_real_cost_per_mw_yr"],
+            0.01,
+            places=12,
+        )
+
+        # The results are in native units
+        project_period = pd.read_csv(
+            os.path.join(scenario_directory, "results", "project_period.csv")
+        ).set_index(["project", "period"])
+        self.assertAlmostEqual(
+            project_period.loc[("Coal", 2020), "capacity_mw"], 6, places=9
+        )
 
     def test_example_2periods_new_build_2zones_singleBA(self):
         """

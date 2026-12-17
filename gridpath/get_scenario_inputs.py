@@ -68,6 +68,10 @@ from gridpath.common_functions import (
     ensure_empty_string,
 )
 from gridpath.auxiliary.module_list import determine_modules, load_modules
+from gridpath.auxiliary.units_scaling import (
+    get_scale_factors_from_database,
+    rescale_inputs_directory,
+)
 from gridpath.scenario_directory_cleanup import (
     clear_cleanup_marker,
     CLEANUP_MARKER_FILENAME,
@@ -95,6 +99,7 @@ def write_model_inputs(
     db_path,
     n_parallel_subproblems,
     delete_prior_aux=True,
+    keep_native_inputs=False,
 ):
     """
     For each module, load the inputs from the database and write out the inputs
@@ -113,6 +118,8 @@ def write_model_inputs(
         auxiliary files first. Set to False when writing inputs for one
         iteration draw at a time (the per-draw E2E mode), where the
         scenario-level files are managed once for the whole run.
+    :param keep_native_inputs: boolean; for scenarios solved in scaled
+        units, keep a copy of the native-units input files
 
     :return:
     """
@@ -183,6 +190,7 @@ def write_model_inputs(
                                 scenario_id=scenario_id,
                                 subscenarios=subscenarios,
                                 db_path=db_path,
+                                keep_native_inputs=keep_native_inputs,
                             )
     else:
         pool_data = []
@@ -222,6 +230,7 @@ def write_model_inputs(
                                     scenario_id,
                                     subscenarios,
                                     db_path,
+                                    keep_native_inputs,
                                 ]
                             )
 
@@ -245,6 +254,7 @@ def write_inputs(
     scenario_id,
     subscenarios,
     db_path,
+    keep_native_inputs=False,
 ):
     loaded_modules = load_modules(modules_to_use=modules_to_use)
 
@@ -286,6 +296,22 @@ def write_inputs(
                 conn=conn,
             )
 
+    # If the scenario is to be solved in scaled units, rescale the input
+    # files that were just written (in native units) and write the scale
+    # factors to the units_scaling.csv file next to the inputs directory,
+    # which tells run_scenario that the results it exports for this problem
+    # are in scaled units; see gridpath/auxiliary/units_scaling.py. This
+    # also removes the units_scaling.csv file and the native-units copies
+    # left by a previous run.
+    units_scale_factors = get_scale_factors_from_database(
+        conn=conn, scenario_id=scenario_id
+    )
+    rescale_inputs_directory(
+        inputs_directory=inputs_directory,
+        factors=units_scale_factors,
+        keep_native_inputs=keep_native_inputs,
+    )
+
     conn.commit()
     conn.close()
 
@@ -306,6 +332,7 @@ def get_inputs_for_subproblem_pool(pool_datum):
         scenario_id,
         subscenarios,
         db_path,
+        keep_native_inputs,
     ] = pool_datum
 
     write_inputs(
@@ -319,6 +346,7 @@ def get_inputs_for_subproblem_pool(pool_datum):
         scenario_id=scenario_id,
         subscenarios=subscenarios,
         db_path=db_path,
+        keep_native_inputs=keep_native_inputs,
     )
 
 
@@ -702,6 +730,7 @@ def main(args=None):
             db_path=db_path,
             n_parallel_subproblems=int(parsed_arguments.n_parallel_get_inputs),
             delete_prior_aux=not single_draw_requested,
+            keep_native_inputs=parsed_arguments.keep_native_inputs,
         )
 
         write_scenario_level_files(

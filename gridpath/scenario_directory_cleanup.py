@@ -37,7 +37,8 @@ so re-run resume bookkeeping is the same at both granularities.
 
 Retained in all cases: the scenario-level files
 (``scenario_description.csv``, ``features.csv``, ``solver_options.csv``,
-``units.csv``, ``multi_stage_flag.txt``, ``linked_subproblems_map.csv``) and
+``units.csv``, ``units_scaling.csv``, ``multi_stage_flag.txt``,
+``linked_subproblems_map.csv``) and
 the scenario-level ``logs`` directory (small, and the only non-regenerable
 content).
 
@@ -87,6 +88,7 @@ RETAINED_ROOT_ITEMS = {
     "features.csv",
     "solver_options.csv",
     "units.csv",
+    "units_scaling.csv",
     "multi_stage_flag.txt",
     "linked_subproblems_map.csv",
     "logs",

@@ -1,5 +1,6 @@
 path,feature,subscenario,table,subscenario_type,custom_method,sub_input_flag,sub_input_column,filename,cols_to_exclude_str,base_table,base_subscenario
 solver,core,solver_options_id,options_solver,simple,,0,,,,,
+units_scaling,core,units_scaling_options_id,options_units_scaling,simple,,0,,,,,
 temporal,core,temporal_scenario_id,temporal,dir_subsc_only,,0,,,"ignore
 ",,
 temporal,core,temporal_scenario_id,temporal_iterations,dir_aux,,0,,iterations.csv,,,

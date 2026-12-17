@@ -1,0 +1,6 @@
+metric,scale_factor,description
+power,1000.0,"electric power and energy (MW, MWh, MWs)"
+cost,1000000.0,costs and revenues (USD)
+fuel,1000.0,fuel energy (MMBtu or fuel units)
+emissions,1.0,carbon emissions and carbon credits (tonnes CO2)
+water,1.0,water volume (the user's volume unit; flows are volume per second)

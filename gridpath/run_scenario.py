@@ -74,6 +74,12 @@ from gridpath.common_functions import (
 )
 from gridpath.auxiliary.dynamic_components import DynamicComponents
 from gridpath.auxiliary.module_list import determine_modules, load_modules
+from gridpath.auxiliary.units_scaling import (
+    convert_results_directory,
+    mark_stale_results,
+    objective_to_native,
+    read_units_scaling_file,
+)
 from gridpath.scenario_directory_cleanup import check_scenario_directory_not_cleaned
 
 
@@ -551,7 +557,19 @@ def run_optimization_for_subproblem_stage(
         if results.solver.termination_condition != "infeasible":
             if parsed_arguments.testing:
                 if len(results.solution) > 0:
-                    return solved_instance.NPV()
+                    return objective_to_native(
+                        solved_instance.NPV(),
+                        read_units_scaling_file(
+                            os.path.join(
+                                scenario_directory,
+                                weather_iteration_directory,
+                                hydro_iteration_directory,
+                                availability_iteration_directory,
+                                subproblem_directory,
+                                stage_directory,
+                            )
+                        ),
+                    )
                 else:
                     warnings.warn(
                         f"WARNING: no solution was found (solver "
@@ -1165,6 +1183,18 @@ def save_results(
                 "export"
             ](instance=instance, quiet=parsed_arguments.quiet)
 
+        # If the problem is solved in scaled units (its inputs were rescaled
+        # by get_scenario_inputs, which leaves the scale factors next to the
+        # inputs directory), the model exports the results in the scaled
+        # units and they are converted back to native units below;
+        # mark any results files left over from a previous run first, so
+        # that they are not converted
+        units_scale_factors = read_units_scaling_file(
+            os.path.dirname(results_directory)
+        )
+        if units_scale_factors is not None:
+            mark_stale_results(results_directory)
+
         if not parsed_arguments.quiet:
             print("...exporting detailed CSV results")
         export_results(
@@ -1204,6 +1234,21 @@ def save_results(
                 instance=instance,
                 dynamic_components=dynamic_components,
                 verbose=parsed_arguments.verbose,
+            )
+
+        # Convert the results CSVs of a scaled solve back to native units,
+        # so that everything downstream of the solve sees native units only.
+        # The pass-through inputs below are read back by the model, so stay
+        # in the scaled units.
+        if units_scale_factors is not None:
+            if not parsed_arguments.quiet:
+                print("...converting results to native units")
+            convert_results_directory(
+                results_directory=results_directory,
+                inputs_directory=os.path.join(
+                    os.path.dirname(results_directory), "inputs"
+                ),
+                factors=units_scale_factors,
             )
 
         export_pass_through_inputs(
@@ -1933,7 +1978,21 @@ def save_objective_function_value(
     :param instance:
     :return:
     """
-    objective_function_value = instance.NPV()
+    # The objective is in native cost units, also if the scenario is solved
+    # in scaled units
+    objective_function_value = objective_to_native(
+        instance.NPV(),
+        read_units_scaling_file(
+            os.path.join(
+                scenario_directory,
+                weather_iteration,
+                hydro_iteration,
+                availability_iteration,
+                subproblem,
+                stage,
+            )
+        ),
+    )
 
     # Round objective function value of test examples
     if os.path.dirname(scenario_directory)[-8:] == "examples":

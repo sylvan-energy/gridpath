@@ -43,10 +43,14 @@ Once the lanes have passed (and so regenerated every example under
 examples/), tests/scan_unbounded_constraint_rows.py builds each
 single-subproblem example model and fails the run if any constraint row has
 an infinite bound or a constant body — rows a rule should have skipped (see
-that module). --skip_row_scan omits this step.
+that module). --skip_row_scan omits this step. tests/scan_units_scaling.py
+then rebuilds each example model from inputs rescaled per the units registry
+and fails the run if a scaled model is not an exact rescaling of the native
+one (see that module). --skip_units_scaling_scan omits this step.
 
 Usage:
     python scripts/run_tests_parallel.py [--coverage] [--skip_row_scan]
+        [--skip_units_scaling_scan]
 
 Requires the "parallel_tests" extra (pip install -e .[parallel_tests]);
 --coverage additionally requires the "coverage" extra and leaves a
@@ -138,6 +142,12 @@ def main(args=None):
         action="store_true",
         help="skip the post-lane scan of the example models for constraint rows "
         "with an infinite bound or a constant body",
+    )
+    parser.add_argument(
+        "--skip_units_scaling_scan",
+        action="store_true",
+        help="skip the post-lane check of the units registry against the "
+        "example models",
     )
     parser.add_argument(
         "--coverage",
@@ -254,6 +264,19 @@ def main(args=None):
                         "--quiet",
                         "--fail_on_unbounded",
                     ],
+                )
+            ],
+            env=None,
+        )
+    if not parsed_args.skip_units_scaling_scan:
+        # Likewise on the regenerated examples: every example problem built
+        # from inputs rescaled per the units registry must be an exact
+        # rescaling of the problem built from the native inputs
+        run_sequentially(
+            [
+                (
+                    "Checking the units registry against the example models",
+                    [sys.executable, "-m", "tests.scan_units_scaling", "--quiet"],
                 )
             ],
             env=None,
