@@ -1,4 +1,5 @@
 # Copyright 2016-2024 Blue Marble Analytics LLC.
+# Copyright 2026 Sylvan Energy Analytics LLC.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -261,14 +262,13 @@ def add_model_components(
         base_net_requirement minus the project energy averaged over the
         period
         """
+        prd = mod.period[tmp]
         return mod.EnergyLoadFollowing_Provide_Power_MW[
             prj, tmp
         ] == mod.EnergyLoadFollowing_LZ_Load_in_Tmp[prj, tmp] - (
-            mod.base_net_requirement_mwh[prj, mod.period[tmp]]
-            - mod.Energy_MWh[prj, mod.period[tmp]]
-        ) / sum(
-            mod.hrs_in_tmp[prd_tmp] * mod.tmp_weight[prd_tmp]
-            for prd_tmp in mod.TMPS_IN_PRD[mod.period[tmp]]
+            mod.base_net_requirement_mwh[prj, prd] - mod.Energy_MWh[prj, prd]
+        ) / get_total_weighted_hrs_in_period(
+            mod, prd
         )
 
     m.EnergyLoadFollowing_Power_Constraint = Constraint(
@@ -281,37 +281,81 @@ def add_model_components(
         if mod.energy_load_following_peak_deviation_demand_charge[prj, prd, mnth] == 0:
             return Constraint.Skip
 
-        # Group timepoints and total the weighted hours by (period, month)
-        # once on the first call rather than rescanning TMPS_IN_PRD for
-        # every project-timepoint
-        if not hasattr(mod, "_gridpath_energy_load_following_tmps_by_prd_mnth"):
-            tmps_by_prd_mnth = {}
-            for _tmp in mod.TMPS:
-                tmps_by_prd_mnth.setdefault(
-                    (mod.period[_tmp], mod.month[_tmp]), []
-                ).append(_tmp)
-            mod._gridpath_energy_load_following_tmps_by_prd_mnth = tmps_by_prd_mnth
-            mod._gridpath_energy_load_following_wtd_hrs_by_prd_mnth = {
-                key: sum(mod.hrs_in_tmp[t] * mod.tmp_weight[t] for t in tmps)
-                for key, tmps in tmps_by_prd_mnth.items()
-            }
-
         return mod.EnergyLoadFollowing_Peak_Deviation_in_Month[prj, prd, mnth] >= (
             mod.EnergyLoadFollowing_Provide_Power_MW[prj, tmp]
-            - sum(
-                mod.EnergyLoadFollowing_Provide_Power_MW[prj, _tmp]
-                * mod.hrs_in_tmp[_tmp]
-                * mod.tmp_weight[_tmp]
-                for _tmp in mod._gridpath_energy_load_following_tmps_by_prd_mnth[
-                    prd, mnth
-                ]
-            )
-            / mod._gridpath_energy_load_following_wtd_hrs_by_prd_mnth[prd, mnth]
+            - get_monthly_avg_power_expression(mod, prj, prd, mnth)
         )
 
     m.EnergyLoadFollowing_Peak_Deviation_in_Month_Constraint = Constraint(
         m.ENERGY_LOAD_FOLLOWING_OPR_TMPS, rule=monthly_peak_deviation_rule
     )
+
+
+# Cached quantities shared across per-timepoint constraint rules
+###############################################################################
+# The rules below are called once per project-timepoint. Quantities that
+# depend only on the period or month are computed once and cached on the
+# model instance, so building the constraints scales linearly in timepoints
+# rather than quadratically.
+TOTAL_WEIGHTED_HRS_BY_PRD_ATTR = "_gridpath_energy_load_following_wtd_hrs_by_prd"
+MONTHLY_AVG_POWER_CACHE_ATTR = "_gridpath_energy_load_following_monthly_avg_power"
+
+
+def get_total_weighted_hrs_in_period(mod, prd):
+    """
+    :return: the total weighted hours (hrs_in_tmp x tmp_weight) over the
+        period's timepoints, computed once per period
+    """
+    if not hasattr(mod, TOTAL_WEIGHTED_HRS_BY_PRD_ATTR):
+        setattr(mod, TOTAL_WEIGHTED_HRS_BY_PRD_ATTR, {})
+    cache = getattr(mod, TOTAL_WEIGHTED_HRS_BY_PRD_ATTR)
+    if prd not in cache:
+        cache[prd] = sum(
+            mod.hrs_in_tmp[_tmp] * mod.tmp_weight[_tmp] for _tmp in mod.TMPS_IN_PRD[prd]
+        )
+    return cache[prd]
+
+
+def get_monthly_avg_power_expression(mod, prj, prd, mnth):
+    """
+    :return: an expression for the project's weighted average power over
+        the (period, month) timepoints
+
+    The expression is built once per (project, period, month) and shared by
+    the peak-deviation constraints of all of the month's timepoints.
+    """
+    if not hasattr(mod, MONTHLY_AVG_POWER_CACHE_ATTR):
+        tmps_by_prd_mnth = {}
+        for _tmp in mod.TMPS:
+            tmps_by_prd_mnth.setdefault((mod.period[_tmp], mod.month[_tmp]), []).append(
+                _tmp
+            )
+        setattr(
+            mod,
+            MONTHLY_AVG_POWER_CACHE_ATTR,
+            {
+                "tmps_by_prd_mnth": tmps_by_prd_mnth,
+                "wtd_hrs_by_prd_mnth": {
+                    key: sum(mod.hrs_in_tmp[t] * mod.tmp_weight[t] for t in tmps)
+                    for key, tmps in tmps_by_prd_mnth.items()
+                },
+                "avg_expressions": {},
+            },
+        )
+    cache = getattr(mod, MONTHLY_AVG_POWER_CACHE_ATTR)
+
+    key = (prj, prd, mnth)
+    if key not in cache["avg_expressions"]:
+        cache["avg_expressions"][key] = (
+            sum(
+                mod.EnergyLoadFollowing_Provide_Power_MW[prj, _tmp]
+                * mod.hrs_in_tmp[_tmp]
+                * mod.tmp_weight[_tmp]
+                for _tmp in cache["tmps_by_prd_mnth"][prd, mnth]
+            )
+            / cache["wtd_hrs_by_prd_mnth"][prd, mnth]
+        )
+    return cache["avg_expressions"][key]
 
 
 # Operational Type Methods
