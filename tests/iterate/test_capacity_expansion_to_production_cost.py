@@ -30,6 +30,7 @@ capacity-expansion example with its candidate projects changed to gen_spec.
 """
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -134,6 +135,36 @@ def add_fixed_capacity_portfolio(conn, from_portfolio_id, new_portfolio_id):
             (from_portfolio_id,),
         )
     ]
+
+
+def copy_csv_directory_files(csv_location):
+    """
+    Make a CSV directory with the examples' csv_structure.csv and
+    scenarios.csv (and no inputs), and return its path.
+    """
+    os.makedirs(csv_location)
+    for filename in ["csv_structure.csv", "scenarios.csv"]:
+        shutil.copyfile(
+            os.path.join(REPO_DIRECTORY, "db", "csvs_test_examples", filename),
+            os.path.join(csv_location, filename),
+        )
+
+    return csv_location
+
+
+def read_scenarios_csv_header(csv_location):
+    with open(os.path.join(csv_location, "scenarios.csv"), "r", newline="") as f:
+        return next(csv.reader(f))
+
+
+def list_subscenario_csvs(csv_location):
+    """
+    :return: sorted list of the files in the CSV directory's project
+        specified-capacity directory
+    """
+    directory = os.path.join(csv_location, "project", "capacity", "specified_capacity")
+
+    return sorted(os.listdir(directory)) if os.path.isdir(directory) else []
 
 
 def run_config(test_class, config):
@@ -284,7 +315,15 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
                 },
             ],
         }
-        cls.converged, cls.cycles_run, cls.history = run_config(cls, dict(cls.config))
+        # The loop also keeps a CSV directory in sync with the database
+        cls.loop_csv_location = copy_csv_directory_files(
+            csv_location=os.path.join(cls.tmp_dir.name, "loop_csvs")
+        )
+        cls.csv_arguments = ["--csv_location", cls.loop_csv_location]
+        cls.scenarios_csv_before = read_scenarios_csv_header(cls.loop_csv_location)
+        cls.converged, cls.cycles_run, cls.history = run_config(
+            cls, dict(cls.config, _arguments=cls.csv_arguments)
+        )
         cls.capex_id = cls.history["capacity_expansion"][-1]["scenario_id"]
         cls.pcm_id = cls.history["production_cost"][-1]["scenario_id"]
 
@@ -428,6 +467,64 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
             lines = f.read().splitlines()
         self.assertEqual(len(lines), 4)
 
+    def test_loop_keeps_the_csv_directory_in_sync(self):
+        # One CSV (and description) for the capacity subscenario the two
+        # production cost steps share, under its ID in the database
+        capacity_id, name = self.query(
+            "SELECT project_specified_capacity_scenario_id, name "
+            "FROM subscenarios_project_specified_capacity WHERE name LIKE ?;",
+            (self.run_name + "_cycle%",),
+        )[0]
+        self.assertEqual(
+            list_subscenario_csvs(self.loop_csv_location),
+            [
+                "{}_{}.csv".format(capacity_id, name),
+                "{}_{}.txt".format(capacity_id, name),
+            ],
+        )
+        # The run's three scenarios are the scenarios CSV's new last columns
+        self.assertEqual(
+            read_scenarios_csv_header(self.loop_csv_location),
+            self.scenarios_csv_before
+            + [
+                "{}_{}_c1".format(base, self.run_name)
+                for base in [
+                    CAPACITY_EXPANSION_EXAMPLE,
+                    PRODUCTION_COST_BASE,
+                    SECOND_PRODUCTION_COST_BASE,
+                ]
+            ],
+        )
+
+        # The CSV rebuilds the subscenario the production cost runs used
+        rebuilt_db_path = os.path.join(self.tmp_dir.name, "rebuilt_from_loop.db")
+        if os.path.exists(rebuilt_db_path):
+            os.remove(rebuilt_db_path)
+        build_examples_database(db_path=rebuilt_db_path)
+        port_csvs_to_db.main(
+            [
+                "--database",
+                rebuilt_db_path,
+                "--csv_location",
+                self.loop_csv_location,
+                "--subscenario",
+                "project_specified_capacity_scenario_id",
+                "--subscenario_id",
+                str(capacity_id),
+                "--quiet",
+            ]
+        )
+        sql = (
+            "SELECT * FROM inputs_project_specified_capacity "
+            "WHERE project_specified_capacity_scenario_id = ? "
+            "ORDER BY project, period;"
+        )
+        self.assertTrue(self.query(sql, (capacity_id,)))
+        self.assertEqual(
+            query(rebuilt_db_path, sql, (capacity_id,)),
+            self.query(sql, (capacity_id,)),
+        )
+
     def test_manual_pass_gives_the_same_inputs_and_solution(self):
         # gridpath_pass_results from the solved capacity-expansion scenario
         # to the production cost base, then an ordinary run of the result
@@ -491,11 +588,102 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
             self.get_capacities(self.capex_id),
         )
 
+    def test_manual_pass_csvs_rebuild_the_same_inputs_and_scenario(self):
+        # gridpath_pass_results with --csv_location, then the written CSVs
+        # loaded into a fresh examples database with the ordinary loaders:
+        # same subscenario, under the same ID, and same scenario
+        csv_location = copy_csv_directory_files(
+            csv_location=os.path.join(self.tmp_dir.name, "csvs")
+        )
+        new_scenario = "capex_w_its_own_build_passed_back"
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pass_results(
+                [
+                    "--database",
+                    self.db_path,
+                    "--from_scenario",
+                    self.history["capacity_expansion"][-1]["scenario_name"],
+                    "--to_scenario",
+                    CAPACITY_EXPANSION_EXAMPLE,
+                    "--link",
+                    "project_specified_capacity",
+                    "--name",
+                    "csv_round_trip",
+                    "--new_scenario",
+                    new_scenario,
+                    "--csv_location",
+                    csv_location,
+                ]
+            )
+        new_id = result["column_overrides"]["project_specified_capacity_scenario_id"]
+
+        rebuilt_db_path = os.path.join(self.tmp_dir.name, "rebuilt.db")
+        build_examples_database(db_path=rebuilt_db_path)
+        port_csvs_to_db.main(
+            [
+                "--database",
+                rebuilt_db_path,
+                "--csv_location",
+                csv_location,
+                "--subscenario",
+                "project_specified_capacity_scenario_id",
+                "--subscenario_id",
+                str(new_id),
+                "--quiet",
+            ]
+        )
+        scenario.main(
+            [
+                "--database",
+                rebuilt_db_path,
+                "--csv_path",
+                os.path.join(csv_location, "scenarios.csv"),
+                "--scenario",
+                new_scenario,
+                "--quiet",
+            ]
+        )
+
+        for sql, params in [
+            (
+                "SELECT * FROM inputs_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ? "
+                "ORDER BY project, period;",
+                (new_id,),
+            ),
+            (
+                "SELECT name, description "
+                "FROM subscenarios_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ?;",
+                (new_id,),
+            ),
+        ]:
+            in_database = self.query(sql, params)
+            self.assertTrue(in_database)
+            self.assertEqual(query(rebuilt_db_path, sql, params), in_database)
+
+        # The feature and subscenario columns (the scenarios CSV's rows)
+        with open(os.path.join(csv_location, "scenarios.csv"), "r", newline="") as f:
+            columns = [row[0] for row in list(csv.reader(f))[1:]]
+        scenario_sql = "SELECT {} FROM scenarios WHERE scenario_name = ?;".format(
+            ", ".join(columns)
+        )
+        in_database = self.query(scenario_sql, (new_scenario,))
+        self.assertEqual(len(in_database), 1)
+        self.assertEqual(
+            in_database[0][columns.index("project_specified_capacity_scenario_id")],
+            new_id,
+        )
+        self.assertEqual(
+            query(rebuilt_db_path, scenario_sql, (new_scenario,)), in_database
+        )
+
     def test_z_rerun_needs_overwrite_and_leaves_nothing_behind(self):
         # (Named to run last: it replaces the first run's scenarios.)
         # Without --overwrite, a re-run stops at the first existing scenario
-        with self.assertRaisesRegex(ValueError, "already exists"):
-            run_config(self, dict(self.config))
+        with self.assertRaisesRegex(ValueError, "already"):
+            run_config(self, dict(self.config, _arguments=self.csv_arguments))
+        csvs_before = list_subscenario_csvs(self.loop_csv_location)
 
         scenarios_before = self.query("SELECT COUNT(*) FROM scenarios;")
         first_capacity_id = self.query(
@@ -505,9 +693,18 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
         )[0][0]
 
         _, cycles_run, history = run_config(
-            self, dict(self.config, _arguments=["--overwrite"])
+            self, dict(self.config, _arguments=["--overwrite"] + self.csv_arguments)
         )
         self.assertEqual(cycles_run, 1)
+
+        # The CSV directory followed the database: the first run's capacity
+        # CSV is gone, the re-run's is there, and the scenarios CSV still
+        # has each of the run's scenarios once
+        self.assertEqual(len(csvs_before), 2)
+        csvs_after = list_subscenario_csvs(self.loop_csv_location)
+        self.assertEqual(len(csvs_after), 2)
+        self.assertFalse(set(csvs_after) & set(csvs_before))
+        self.test_loop_keeps_the_csv_directory_in_sync()
 
         # Same number of scenarios; the first run's capacity subscenario
         # and its rows are gone, and the re-run's is the only one
