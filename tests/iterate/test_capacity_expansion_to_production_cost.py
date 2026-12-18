@@ -30,6 +30,7 @@ capacity-expansion example with its candidate projects changed to gen_spec.
 """
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -489,6 +490,100 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
         self.assertEqual(
             self.get_capacities(result["new_scenario_id"]),
             self.get_capacities(self.capex_id),
+        )
+
+    def test_manual_pass_csvs_rebuild_the_same_inputs_and_scenario(self):
+        # gridpath_pass_results with --csv_location, then the written CSVs
+        # loaded into a fresh examples database with the ordinary loaders:
+        # same subscenario, under the same ID, and same scenario
+        csv_location = os.path.join(self.tmp_dir.name, "csvs")
+        os.makedirs(csv_location)
+        for filename in ["csv_structure.csv", "scenarios.csv"]:
+            shutil.copyfile(
+                os.path.join(REPO_DIRECTORY, "db", "csvs_test_examples", filename),
+                os.path.join(csv_location, filename),
+            )
+        new_scenario = "capex_w_its_own_build_passed_back"
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = pass_results(
+                [
+                    "--database",
+                    self.db_path,
+                    "--from_scenario",
+                    self.history["capacity_expansion"][-1]["scenario_name"],
+                    "--to_scenario",
+                    CAPACITY_EXPANSION_EXAMPLE,
+                    "--link",
+                    "project_specified_capacity",
+                    "--name",
+                    "csv_round_trip",
+                    "--new_scenario",
+                    new_scenario,
+                    "--csv_location",
+                    csv_location,
+                ]
+            )
+        new_id = result["column_overrides"]["project_specified_capacity_scenario_id"]
+
+        rebuilt_db_path = os.path.join(self.tmp_dir.name, "rebuilt.db")
+        build_examples_database(db_path=rebuilt_db_path)
+        port_csvs_to_db.main(
+            [
+                "--database",
+                rebuilt_db_path,
+                "--csv_location",
+                csv_location,
+                "--subscenario",
+                "project_specified_capacity_scenario_id",
+                "--subscenario_id",
+                str(new_id),
+                "--quiet",
+            ]
+        )
+        scenario.main(
+            [
+                "--database",
+                rebuilt_db_path,
+                "--csv_path",
+                os.path.join(csv_location, "scenarios.csv"),
+                "--scenario",
+                new_scenario,
+                "--quiet",
+            ]
+        )
+
+        for sql, params in [
+            (
+                "SELECT * FROM inputs_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ? "
+                "ORDER BY project, period;",
+                (new_id,),
+            ),
+            (
+                "SELECT name, description "
+                "FROM subscenarios_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ?;",
+                (new_id,),
+            ),
+        ]:
+            in_database = self.query(sql, params)
+            self.assertTrue(in_database)
+            self.assertEqual(query(rebuilt_db_path, sql, params), in_database)
+
+        # The feature and subscenario columns (the scenarios CSV's rows)
+        with open(os.path.join(csv_location, "scenarios.csv"), "r", newline="") as f:
+            columns = [row[0] for row in list(csv.reader(f))[1:]]
+        scenario_sql = "SELECT {} FROM scenarios WHERE scenario_name = ?;".format(
+            ", ".join(columns)
+        )
+        in_database = self.query(scenario_sql, (new_scenario,))
+        self.assertEqual(len(in_database), 1)
+        self.assertEqual(
+            in_database[0][columns.index("project_specified_capacity_scenario_id")],
+            new_id,
+        )
+        self.assertEqual(
+            query(rebuilt_db_path, scenario_sql, (new_scenario,)), in_database
         )
 
     def test_z_rerun_needs_overwrite_and_leaves_nothing_behind(self):

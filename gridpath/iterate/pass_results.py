@@ -66,11 +66,22 @@ CSV and the command prints the *gridpath_run_e2e* arguments to run the
 target scenario with. If the link finds nothing to re-run (no unserved
 energy in the source), the command says so and no scenario is created.
 
-Nothing is written to the database if any of the links fails.
+To keep a study's input CSVs in sync with its database, give the CSV
+directory the database is loaded from with *--csv_location*. Each new
+subscenario is then also written as a CSV file, in the directory and under
+the file name (<subscenario ID>_<subscenario name>.csv) from which
+*gridpath_load_csvs* would load it, and a scenario created with
+*--new_scenario* is also added as a column to the scenarios CSV
+(*--scenarios_csv*; default: scenarios.csv in the CSV directory). A database
+rebuilt from the CSVs then has the same inputs, IDs, and scenario. See
+:mod:`gridpath.iterate.input_csvs`.
+
+Nothing is written, to the database or the CSVs, if any of the links fails.
 """
 
 from argparse import Action, ArgumentParser
 import json
+import os
 import sys
 
 from db.common_functions import connect_to_database
@@ -81,6 +92,13 @@ from gridpath.iterate.common_functions import (
     load_plugin_modules,
 )
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
+from gridpath.iterate.input_csvs import (
+    SCENARIOS_CSV_FILENAME,
+    add_scenario_to_scenarios_csv,
+    check_scenarios_csv,
+    read_csv_structure,
+    write_subscenario_csv,
+)
 
 DATA_LINKS_PACKAGE = "gridpath.iterate.data_links"
 DEFAULT_NAME = "pass"
@@ -162,11 +180,23 @@ def parse_arguments(args):
         "subscenario IDs are only printed.",
     )
     parser.add_argument(
+        "--csv_location",
+        help="The CSV directory the database is loaded from (the one with "
+        "csv_structure.csv). If specified, the new subscenarios are also "
+        "written as input CSVs there and a --new_scenario is added to the "
+        "scenarios CSV, keeping the CSVs in sync with the database.",
+    )
+    parser.add_argument(
+        "--scenarios_csv",
+        help="The scenarios CSV to add the --new_scenario to. Defaults to "
+        "{} in --csv_location.".format(SCENARIOS_CSV_FILENAME),
+    )
+    parser.add_argument(
         "--overwrite",
         default=False,
         action="store_true",
         help="If a scenario named --new_scenario exists, delete it and "
-        "its results first.",
+        "its results first (and replace its column in the scenarios CSV).",
     )
     parser.add_argument(
         "--quiet", default=False, action="store_true", help="Don't print output."
@@ -230,6 +260,8 @@ def pass_results(
     new_scenario=None,
     overwrite=False,
     quiet=False,
+    csv_location=None,
+    scenarios_csv=None,
 ):
     """
     :param conn: the database connection object
@@ -242,15 +274,21 @@ def pass_results(
     :param overwrite: boolean; replace an existing scenario named
         new_scenario
     :param quiet: boolean
+    :param csv_location: str or None; the CSV directory in which to also
+        write the new subscenarios (and the new scenario)
+    :param scenarios_csv: str or None; the scenarios CSV to add the new
+        scenario to; None for scenarios.csv in csv_location
     :return: dictionary with keys "column_overrides" ({scenarios-table
         column: new subscenario ID}), "e2e_arguments" (list of extra
         gridpath_run_e2e arguments for running the target), "skip" (True if
-        a link found there is nothing for the target to run), and
-        "new_scenario_id" (None if no scenario was created)
+        a link found there is nothing for the target to run),
+        "new_scenario_id" (None if no scenario was created), and "csv_files"
+        (list of the paths of the CSV directory files written or changed)
 
     Apply the links, in order, from the source to the target scenario, and
     optionally create a copy of the target that uses the result. Nothing is
-    committed unless every link succeeds.
+    committed, and no file is left in the CSV directory, unless every link
+    succeeds and every new subscenario's CSV is written.
     """
     if not links:
         raise ValueError("No data links to apply.")
@@ -274,6 +312,20 @@ def pass_results(
             "delete it (and its results) and re-create it.".format(new_scenario)
         )
 
+    csv_structure = None
+    if csv_location is not None:
+        csv_structure = read_csv_structure(csv_location=csv_location)
+        if new_scenario is not None:
+            if scenarios_csv is None:
+                scenarios_csv = os.path.join(csv_location, SCENARIOS_CSV_FILENAME)
+            check_scenarios_csv(
+                scenarios_csv=scenarios_csv,
+                scenario_name=new_scenario,
+                overwrite=overwrite,
+            )
+    elif scenarios_csv is not None:
+        raise ValueError("--scenarios_csv requires --csv_location.")
+
     modules = load_plugin_modules(
         plugin_types=[link["type"] for link in links],
         package=DATA_LINKS_PACKAGE,
@@ -283,6 +335,7 @@ def pass_results(
     column_overrides = {}
     e2e_arguments = []
     skip = False
+    csv_files = []
     try:
         for link in links:
             if not quiet:
@@ -306,8 +359,23 @@ def pass_results(
             skip = bool(returned.pop(SKIP_NEXT_RUN_KEY, False)) or skip
             e2e_arguments += returned.pop(E2E_ARGUMENTS_KEY, None) or []
             column_overrides.update(returned)
+
+        if csv_structure is not None:
+            for column, subscenario_id in column_overrides.items():
+                written = write_subscenario_csv(
+                    conn=conn,
+                    csv_location=csv_location,
+                    csv_structure=csv_structure,
+                    column=column,
+                    subscenario_id=subscenario_id,
+                    written=csv_files,
+                )
+                if not quiet:
+                    print("...wrote {}".format(written[0]))
     except Exception:
         conn.rollback()
+        for csv_file in csv_files:
+            os.remove(csv_file)
         raise
     conn.commit()
 
@@ -326,12 +394,22 @@ def pass_results(
             column_overrides=column_overrides,
             overwrite=overwrite,
         )
+        if csv_structure is not None:
+            add_scenario_to_scenarios_csv(
+                conn=conn, scenarios_csv=scenarios_csv, scenario_name=new_scenario
+            )
+            csv_files.append(scenarios_csv)
+            if not quiet:
+                print(
+                    "...added scenario '{}' to {}".format(new_scenario, scenarios_csv)
+                )
 
     return {
         "column_overrides": column_overrides,
         "e2e_arguments": e2e_arguments,
         "skip": skip,
         "new_scenario_id": new_scenario_id,
+        "csv_files": csv_files,
     }
 
 
@@ -414,6 +492,8 @@ def main(args=None):
             new_scenario=parsed_args.new_scenario,
             overwrite=parsed_args.overwrite,
             quiet=parsed_args.quiet,
+            csv_location=parsed_args.csv_location,
+            scenarios_csv=parsed_args.scenarios_csv,
         )
     finally:
         conn.close()

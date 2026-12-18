@@ -187,6 +187,15 @@ subscenario IDs for you to use in a scenario of your own. Each
 :code:`--params` belongs to the :code:`--link` before it. For links that
 change how the receiving scenario is run rather than its inputs (the
 unserved-energy conditions re-run), the command prints the
-:code:`gridpath_run_e2e` arguments to use. See
+:code:`gridpath_run_e2e` arguments to use.
+
+To keep a study's input CSVs in sync with its database, add
+:code:`--csv_location /PATH/TO/CSVS` (the directory the database is loaded
+from). Each new subscenario is then also written as a CSV file where
+:code:`gridpath_load_csvs` would load it from, under the same ID, and the
+:code:`--new_scenario` is added as a column to the scenarios CSV
+(:code:`--scenarios_csv`; by default :code:`scenarios.csv` in the CSV
+directory), so that a database rebuilt from the CSVs has the same inputs and
+scenario. See
 :code:`gridpath.iterate.pass_results` and
 :code:`gridpath_pass_results --help`.
