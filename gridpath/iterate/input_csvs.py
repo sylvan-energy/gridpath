@@ -13,8 +13,8 @@
 # limitations under the License.
 
 """
-Write what *gridpath_pass_results* creates in the database to the study's
-input CSVs as well, so that the CSVs and the database stay in sync: a
+Write what *gridpath_pass_results* and *gridpath_iterate* create in the
+database to the study's input CSVs as well, so that the CSVs and the database stay in sync: a
 database rebuilt from the CSVs (*gridpath_load_csvs*,
 *gridpath_load_scenarios*) has the same subscenarios, under the same IDs,
 and the same scenario.
@@ -27,6 +27,10 @@ Two kinds of files are written:
   same name with the subscenario's description);
 * a new scenario: a column in the scenarios CSV.
 
+*gridpath_iterate* uses the same functions for the scenarios and
+subscenarios its runs create, and removes their files and columns again when
+it deletes them from the database (re-running a config with --overwrite).
+
 Only subscenarios that csv_structure.csv loads from one CSV file per
 subscenario ID (subscenario_type "simple", not project-level) can be
 written; that covers the subscenarios the data links create.
@@ -34,6 +38,7 @@ written; that covers the subscenarios the data links create.
 
 import csv
 import os
+import re
 
 CSV_STRUCTURE_FILENAME = "csv_structure.csv"
 SCENARIOS_CSV_FILENAME = "scenarios.csv"
@@ -278,3 +283,103 @@ def add_scenario_to_scenarios_csv(conn, scenarios_csv, scenario_name):
 
     with open(scenarios_csv, "w", newline="") as f:
         csv.writer(f, lineterminator=line_terminator).writerows(rows)
+
+
+def get_scenarios_csv_path(csv_location, scenarios_csv):
+    """
+    :return: the scenarios CSV to use: the one given, or scenarios.csv in
+        the CSV directory; None if there is no CSV directory
+
+    Raise an error if a scenarios CSV is given without a CSV directory.
+    """
+    if csv_location is None:
+        if scenarios_csv is not None:
+            raise ValueError("--scenarios_csv requires --csv_location.")
+        return None
+    if scenarios_csv is None:
+        return os.path.join(csv_location, SCENARIOS_CSV_FILENAME)
+
+    return scenarios_csv
+
+
+def remove_scenarios_from_scenarios_csv(scenarios_csv, scenario_names):
+    """
+    :param scenarios_csv: str; the path of the scenarios CSV
+    :param scenario_names: list of str
+    :return: list of the scenarios that were in the file and were removed
+
+    Remove the scenarios' columns from the scenarios CSV. The other columns,
+    and the file's line endings, are left as they are.
+    """
+    rows = read_scenarios_csv(scenarios_csv=scenarios_csv)
+    header = rows[0]
+    remove = [
+        index
+        for index, scenario_name in enumerate(header)
+        if index > 0 and scenario_name in scenario_names
+    ]
+    if not remove:
+        return []
+    removed = [header[index] for index in remove]
+
+    with open(scenarios_csv, "r", newline="") as f:
+        line_terminator = "\r\n" if "\r\n" in f.read() else "\n"
+    rows = [
+        [cell for index, cell in enumerate(row) if index not in remove] for row in rows
+    ]
+    with open(scenarios_csv, "w", newline="") as f:
+        csv.writer(f, lineterminator=line_terminator).writerows(rows)
+
+    return removed
+
+
+def remove_deleted_subscenario_csvs(conn, csv_location, csv_structure, name_pattern):
+    """
+    :param conn: the database connection object
+    :param csv_location: str; the CSV directory
+    :param csv_structure: list of dictionaries, the rows of csv_structure.csv
+    :param name_pattern: compiled regular expression; matches (from the
+        start) the names of the subscenarios to consider
+    :return: list of the paths of the files removed
+
+    Remove the CSV (and description) files of subscenarios whose name
+    matches the pattern and that are no longer in the database. Files of
+    subscenarios that are in the database, and all other files, are left
+    alone.
+    """
+    removed = []
+    c = conn.cursor()
+    for structure in csv_structure:
+        if (
+            structure["subscenario_type"] != "simple"
+            or structure["sub_input_flag"] not in ("", "0")
+            or structure["filename"] != ""
+        ):
+            continue
+        directory = os.path.join(csv_location, *structure["path"].split("/"))
+        if not os.path.isdir(directory):
+            continue
+        candidates = {}
+        for filename in sorted(os.listdir(directory)):
+            basename, extension = os.path.splitext(filename)
+            subscenario_id, _, name = basename.partition("_")
+            if (
+                extension in (".csv", ".txt")
+                and subscenario_id.isdigit()
+                and name_pattern.match(name)
+            ):
+                candidates.setdefault(int(subscenario_id), []).append(filename)
+        for subscenario_id, filenames in candidates.items():
+            in_database = c.execute(
+                "SELECT COUNT(*) FROM subscenarios_{} WHERE {} = ?;".format(
+                    structure["table"], structure["subscenario"]
+                ),
+                (subscenario_id,),
+            ).fetchone()[0]
+            if in_database:
+                continue
+            for filename in filenames:
+                os.remove(os.path.join(directory, filename))
+                removed.append(os.path.join(directory, filename))
+
+    return removed

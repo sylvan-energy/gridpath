@@ -156,6 +156,14 @@ requires :code:`--overwrite`, which deletes the previous run's cloned
 scenarios and their results (and, with :code:`--load_config`, replaces a
 stored configuration of the same name).
 
+To keep a study's input CSVs in sync with its database, add
+:code:`--csv_location /PATH/TO/CSVS` (the directory the database is loaded
+from): the subscenarios the data links create are then also written as
+input CSVs, and the scenarios the run creates are added to the scenarios CSV
+(:code:`--scenarios_csv`; by default :code:`scenarios.csv` in the CSV
+directory). With :code:`--overwrite`, what is deleted from the database is
+removed from the CSVs as well.
+
 See :code:`gridpath.iterate.run_iterations` for the configuration format
 and the full behavior, :code:`gridpath.iterate.data_links` and
 :code:`gridpath.iterate.convergence` for how to add new data link and

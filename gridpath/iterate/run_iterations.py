@@ -143,6 +143,15 @@ the earlier runs' scenarios (every cycle's, with their results) and the
 subscenarios their data links created are deleted first; a link-created
 subscenario that some other scenario uses is kept.
 
+To keep a study's input CSVs in sync with its database, give the CSV
+directory the database is loaded from with --csv_location. Every subscenario
+a data link creates is then also written as a CSV file where
+gridpath_load_csvs would load it from, under the same ID, and every scenario
+the run creates is added as a column to the scenarios CSV (--scenarios_csv;
+default: scenarios.csv in the CSV directory). With --overwrite, the files
+and columns of what is deleted from the database are removed as well. See
+:mod:`gridpath.iterate.input_csvs`.
+
 The iteration stops with an error when a step's end-to-end run fails, and
 also when the run finishes but none of its subproblems solved (there are
 then no results to pass on). A run in which only some subproblems solved
@@ -162,11 +171,22 @@ from gridpath.common_functions import get_version_parser
 from gridpath.iterate.common_functions import (
     create_scenario_variant,
     delete_run_scenarios,
+    get_run_subscenario_name_pattern,
     get_scenario_row,
     get_variant_scenario_name,
     load_plugin_modules,
 )
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
+from gridpath.iterate.input_csvs import (
+    add_scenario_to_scenarios_csv,
+    check_scenarios_csv,
+    get_scenarios_csv_path,
+    read_csv_structure,
+    read_scenarios_csv,
+    remove_deleted_subscenario_csvs,
+    remove_scenarios_from_scenarios_csv,
+    write_subscenario_csv,
+)
 from gridpath.iterate.iterate_configs import (
     create_iterate_config_tables_if_not_exist,
     delete_config_from_db,
@@ -253,6 +273,19 @@ def parse_arguments(args):
         "(the values usable as 'type' in the configuration) and exit.",
     )
     parser.add_argument(
+        "--csv_location",
+        help="The CSV directory the database is loaded from (the one with "
+        "csv_structure.csv). If specified, the subscenarios the data links "
+        "create are also written as input CSVs there and the scenarios the "
+        "run creates are added to the scenarios CSV, keeping the CSVs in "
+        "sync with the database.",
+    )
+    parser.add_argument(
+        "--scenarios_csv",
+        help="The scenarios CSV to add the run's scenarios to. Defaults to "
+        "scenarios.csv in --csv_location.",
+    )
+    parser.add_argument(
         "--overwrite",
         default=False,
         action="store_true",
@@ -261,6 +294,8 @@ def parse_arguments(args):
         "including their results) and the subscenarios their data links "
         "created, where no other scenario uses those. Without this flag, "
         "the run stops if one of its scenarios already exists. With "
+        "--csv_location, also remove the deleted scenarios and subscenarios "
+        "from the CSVs. With "
         "--load_config, also replace an existing config with the same name.",
     )
     parser.add_argument(
@@ -467,6 +502,49 @@ def apply_data_link(
     return returned
 
 
+def write_new_subscenario_csvs(
+    conn, csv_location, csv_structure, overrides, subscenarios_in_csvs, quiet
+):
+    """
+    :param conn: the database connection, with the data link's changes not
+        yet committed
+    :param csv_location: str; the CSV directory
+    :param csv_structure: the rows of its csv_structure.csv
+    :param overrides: the dictionary the data link returned
+    :param subscenarios_in_csvs: set of the (column, subscenario ID) written
+        in this run so far; updated here
+
+    Write the subscenarios a data link just created to the CSV directory
+    (see gridpath.iterate.input_csvs). If a file cannot be written, the
+    files written here are removed and the link's database changes rolled
+    back before the error is raised, so that the two stay in sync.
+    """
+    written = []
+    try:
+        for column, subscenario_id in overrides.items():
+            if (
+                column in (E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY)
+                or (column, subscenario_id) in subscenarios_in_csvs
+            ):
+                continue
+            paths = write_subscenario_csv(
+                conn=conn,
+                csv_location=csv_location,
+                csv_structure=csv_structure,
+                column=column,
+                subscenario_id=subscenario_id,
+                written=written,
+            )
+            subscenarios_in_csvs.add((column, subscenario_id))
+            if not quiet:
+                print("......wrote {}".format(paths[0]))
+    except Exception:
+        conn.rollback()
+        for path in written:
+            os.remove(path)
+        raise
+
+
 def run_step_e2e(db_path, scenario_name, config, step, data_link_arguments, quiet):
     """
     :param db_path: the database file path
@@ -594,19 +672,32 @@ def check_convergence(db_path, config, convergence_modules, scenario_history, qu
         return any(criteria_met)
 
 
-def clean_up_previous_runs(db_path, config, data_link_modules, quiet):
+def clean_up_previous_runs(
+    db_path,
+    config,
+    data_link_modules,
+    quiet,
+    csv_location=None,
+    csv_structure=None,
+    scenarios_csv=None,
+):
     """
     :param db_path: the database file path
     :param config: the configuration dictionary
     :param data_link_modules: {type: module} of loaded data link modules
     :param quiet: boolean
+    :param csv_location: str or None; the CSV directory kept in sync
+    :param csv_structure: the rows of its csv_structure.csv
+    :param scenarios_csv: str or None; its scenarios CSV
 
     Delete what earlier runs of this config left in the database (called
     under --overwrite, before the first cycle): the scenarios cloned from
     the steps' base scenarios, for every cycle and with their results, and
     then the subscenarios the config's data links created for them, where
     no other scenario uses them. The base scenarios and the stored config
-    are not touched.
+    are not touched. With a CSV directory, the deleted scenarios' columns
+    in the scenarios CSV and the deleted subscenarios' CSV files are
+    removed too.
     """
     conn = connect_to_database(db_path=db_path)
     deleted_scenarios = delete_run_scenarios(
@@ -622,6 +713,18 @@ def clean_up_previous_runs(db_path, config, data_link_modules, quiet):
             )
             if deleted_ids:
                 deleted_subscenarios[data_link_type] = deleted_ids
+
+    removed_csvs = []
+    if csv_location is not None:
+        remove_scenarios_from_scenarios_csv(
+            scenarios_csv=scenarios_csv, scenario_names=deleted_scenarios
+        )
+        removed_csvs = remove_deleted_subscenario_csvs(
+            conn=conn,
+            csv_location=csv_location,
+            csv_structure=csv_structure,
+            name_pattern=get_run_subscenario_name_pattern(run_name=config["run_name"]),
+        )
     conn.close()
 
     if not quiet and (deleted_scenarios or deleted_subscenarios):
@@ -631,6 +734,8 @@ def clean_up_previous_runs(db_path, config, data_link_modules, quiet):
                 config["run_name"], deleted_scenarios, deleted_subscenarios
             )
         )
+    if not quiet and removed_csvs:
+        print("Removed their input CSVs: {}".format(removed_csvs))
 
 
 def append_to_iteration_log(log_path, row, new_log=False):
@@ -762,6 +867,19 @@ def main(args=None):
         "{}_iteration_log.csv".format(run_name),
     )
 
+    # The input CSVs to keep in sync with the database, if requested
+    csv_location = parsed_args.csv_location
+    scenarios_csv = get_scenarios_csv_path(
+        csv_location=csv_location, scenarios_csv=parsed_args.scenarios_csv
+    )
+    csv_structure = None
+    if csv_location is not None:
+        csv_structure = read_csv_structure(csv_location=csv_location)
+        read_scenarios_csv(scenarios_csv=scenarios_csv)
+    # The subscenarios written to CSV so far (a link result shared by
+    # several target steps is written once)
+    subscenarios_in_csvs = set()
+
     # Under --overwrite, first remove what earlier runs of this config left
     # behind, including cycles this run may not reach
     if parsed_args.overwrite:
@@ -770,6 +888,9 @@ def main(args=None):
             config=config,
             data_link_modules=data_link_modules,
             quiet=quiet,
+            csv_location=csv_location,
+            csv_structure=csv_structure,
+            scenarios_csv=scenarios_csv,
         )
 
     # Scenarios-table column overrides accumulated by data links. These
@@ -842,6 +963,12 @@ def main(args=None):
                 )
 
             # Clone the base scenario with any pending data-link overrides
+            if csv_location is not None:
+                check_scenarios_csv(
+                    scenarios_csv=scenarios_csv,
+                    scenario_name=variant_name,
+                    overwrite=parsed_args.overwrite,
+                )
             conn = connect_to_database(db_path=db_path)
             scenario_id = create_scenario_variant(
                 conn=conn,
@@ -852,6 +979,10 @@ def main(args=None):
                 column_overrides=pending_overrides[step_name],
                 overwrite=parsed_args.overwrite,
             )
+            if csv_location is not None:
+                add_scenario_to_scenarios_csv(
+                    conn=conn, scenarios_csv=scenarios_csv, scenario_name=variant_name
+                )
             conn.close()
 
             # Run the scenario end-to-end
@@ -920,6 +1051,15 @@ def main(args=None):
                     cycle=cycle,
                     quiet=quiet,
                 )
+                if csv_location is not None:
+                    write_new_subscenario_csvs(
+                        conn=conn,
+                        csv_location=csv_location,
+                        csv_structure=csv_structure,
+                        overrides=overrides,
+                        subscenarios_in_csvs=subscenarios_in_csvs,
+                        quiet=quiet,
+                    )
                 conn.commit()
                 conn.close()
                 route_data_link_return(

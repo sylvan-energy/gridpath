@@ -96,6 +96,7 @@ from gridpath.iterate.input_csvs import (
     SCENARIOS_CSV_FILENAME,
     add_scenario_to_scenarios_csv,
     check_scenarios_csv,
+    get_scenarios_csv_path,
     read_csv_structure,
     write_subscenario_csv,
 )
@@ -313,18 +314,17 @@ def pass_results(
         )
 
     csv_structure = None
+    scenarios_csv = get_scenarios_csv_path(
+        csv_location=csv_location, scenarios_csv=scenarios_csv
+    )
     if csv_location is not None:
         csv_structure = read_csv_structure(csv_location=csv_location)
         if new_scenario is not None:
-            if scenarios_csv is None:
-                scenarios_csv = os.path.join(csv_location, SCENARIOS_CSV_FILENAME)
             check_scenarios_csv(
                 scenarios_csv=scenarios_csv,
                 scenario_name=new_scenario,
                 overwrite=overwrite,
             )
-    elif scenarios_csv is not None:
-        raise ValueError("--scenarios_csv requires --csv_location.")
 
     modules = load_plugin_modules(
         plugin_types=[link["type"] for link in links],

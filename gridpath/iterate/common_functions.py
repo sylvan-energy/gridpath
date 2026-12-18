@@ -27,6 +27,7 @@ from db.utilities.scenario import (
     create_scenario,
     delete_scenario,
 )
+from gridpath.iterate.input_csvs import get_csv_safe_name
 
 # Columns of the scenarios table that describe a particular run rather than
 # the scenario definition; these are never copied when cloning a scenario
@@ -171,6 +172,23 @@ def get_run_subscenario_name(run_name, cycle, source_scenario_name):
     return "{}_cycle{}_from_{}".format(run_name, cycle, source_scenario_name)
 
 
+def get_run_subscenario_name_pattern(run_name):
+    """
+    :return: compiled regular expression that matches (from the start) the
+        names get_run_subscenario_name gives in a gridpath_iterate run of
+        this name, as given or as made file-name safe when the subscenario
+        was also written to the input CSVs (see
+        gridpath.iterate.input_csvs)
+    """
+    return re.compile(
+        r"^({})_cycle\d+_from_".format(
+            "|".join(
+                sorted({re.escape(run_name), re.escape(get_csv_safe_name(run_name))})
+            )
+        )
+    )
+
+
 def get_run_description(run_name, cycle):
     """
     :return: how a data link's subscenario description names what created
@@ -230,7 +248,7 @@ def delete_unused_run_subscenarios(
     been deleted (delete_run_scenarios); a subscenario that some other
     scenario was pointed at in the meantime is left alone.
     """
-    pattern = re.compile(r"^{}_cycle\d+_from_".format(re.escape(run_name)))
+    pattern = get_run_subscenario_name_pattern(run_name=run_name)
     c = conn.cursor()
     deleted = []
     for subscenario_id, name in c.execute(
