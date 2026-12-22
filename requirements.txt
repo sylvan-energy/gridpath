@@ -11,7 +11,7 @@ contourpy==1.4.0
 coverage==7.18.0
 coveralls==4.1.0
 dill==0.4.1
-docutils==0.20.1
+docutils==0.23.1
 duckdb==2.0.1
 execnet==2.1.2
 GridPath==2026.15.0
