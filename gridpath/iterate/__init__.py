@@ -32,6 +32,8 @@ The package is organized as follows:
 * :mod:`gridpath.iterate.pass_results` -- the *gridpath_pass_results*
   command: apply data links once between two existing scenarios, without
   running anything
+* :mod:`gridpath.iterate.input_csvs` -- writing what
+  *gridpath_pass_results* creates to the study's input CSVs as well
 * :mod:`gridpath.iterate.data_links` -- pluggable "data link" modules, each
   of which knows how to convert results of a source scenario into a new
   subscenario for a target scenario

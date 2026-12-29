@@ -105,6 +105,10 @@ gridpath.iterate.pass_results
 =============================
 .. automodule:: gridpath.iterate.pass_results
 
+gridpath.iterate.input_csvs
+===========================
+.. automodule:: gridpath.iterate.input_csvs
+
 gridpath.iterate.data_links
 ===========================
 .. automodule:: gridpath.iterate.data_links

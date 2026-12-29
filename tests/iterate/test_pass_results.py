@@ -26,6 +26,10 @@ import sqlite3
 import tempfile
 import unittest
 
+from gridpath.iterate.input_csvs import (
+    get_subscenario_csv_structure,
+    read_csv_structure,
+)
 from gridpath.iterate.pass_results import (
     get_links,
     main,
@@ -398,6 +402,290 @@ class TestPassResults(unittest.TestCase):
         self.assertEqual(self.get_scenario_names(), ["capex", "pcm"])
         self.assertIn("Nothing to run", output)
         self.assertIn("'pcm_conditions' was not created", output)
+
+
+class TestInputCsvs(TestPassResults):
+    """
+    The same scenarios, with a CSV directory to keep in sync: its
+    csv_structure.csv has the two capacity subscenarios, and its scenarios
+    CSV has the "pcm" scenario.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.csv_location = os.path.join(self.tmp_dir.name, "csvs")
+        os.makedirs(self.csv_location)
+        with open(os.path.join(self.csv_location, "csv_structure.csv"), "w") as f:
+            f.write(
+                "path,feature,subscenario,table,subscenario_type,custom_method,"
+                "sub_input_flag,sub_input_column,filename,cols_to_exclude_str,"
+                "base_table,base_subscenario\n"
+                "temporal,core,temporal_scenario_id,temporal,dir_subsc_only,,0,,,"
+                "ignore,,\n"
+                "project/capacity/specified_capacity,data_dependent,"
+                "project_specified_capacity_scenario_id,"
+                "project_specified_capacity,simple,,0,,,,,\n"
+                "transmission/capacity/specified_capacity,transmission,"
+                "transmission_specified_capacity_scenario_id,"
+                "transmission_specified_capacity,simple,,0,,,,,\n"
+            )
+        self.scenarios_csv = os.path.join(self.csv_location, "scenarios.csv")
+        with open(self.scenarios_csv, "w", newline="") as f:
+            f.write(
+                "optional_feature_or_subscenarios,pcm,other\r\n"
+                "of_transmission,,1\r\n"
+                "temporal_scenario_id,1,1\r\n"
+                "project_specified_capacity_scenario_id,1,\r\n"
+                "transmission_specified_capacity_scenario_id,,7\r\n"
+            )
+        self.csv_arguments = ["--csv_location", self.csv_location]
+
+    def read_scenarios_csv(self):
+        with open(self.scenarios_csv, "r", newline="") as f:
+            return f.read()
+
+    def list_csv_files(self):
+        return sorted(
+            os.path.relpath(os.path.join(directory, filename), self.csv_location)
+            for directory, _, filenames in os.walk(self.csv_location)
+            for filename in filenames
+        )
+
+    def test_subscenario_csv_matches_the_database(self):
+        result, output = self.run_command(
+            ["--link", "project_specified_capacity"] + self.csv_arguments
+        )
+        new_id = result["column_overrides"]["project_specified_capacity_scenario_id"]
+        directory = os.path.join(
+            self.csv_location, "project", "capacity", "specified_capacity"
+        )
+        csv_path = os.path.join(directory, "{}_pass_from_capex.csv".format(new_id))
+        self.assertEqual(
+            result["csv_files"], [csv_path, csv_path.replace(".csv", ".txt")]
+        )
+        with open(csv_path, "r", newline="") as f:
+            contents = f.read()
+        self.assertNotIn("\r", contents)
+        rows = list(csv.DictReader(io.StringIO(contents)))
+        # The loader's columns: the inputs table's, in order, without the ID
+        self.assertEqual(
+            list(rows[0]),
+            [
+                row[1]
+                for row in self.conn.execute(
+                    "PRAGMA table_info(inputs_project_specified_capacity);"
+                )
+            ][1:],
+        )
+        self.assertEqual(
+            [
+                (row["project"], row["period"], row["specified_capacity_mw"])
+                for row in rows
+            ],
+            [("Gas", "2020", "10.0"), ("Gas_new", "2020", "30.0")],
+        )
+        # NULLs are blank
+        self.assertEqual(rows[0]["specified_stor_capacity_mwh"], "")
+        with open(csv_path.replace(".csv", ".txt"), "r") as f:
+            self.assertIn("gridpath_pass_results 'pass'", f.read())
+        self.assertIn(csv_path, output)
+        # No new scenario: the scenarios CSV is not touched
+        self.assertNotIn("pass", self.read_scenarios_csv())
+
+    def test_new_scenario_added_to_scenarios_csv(self):
+        before = self.read_scenarios_csv()
+        result, _ = self.run_command(
+            [
+                "--link",
+                "project_specified_capacity",
+                "--link",
+                "transmission_specified_capacity",
+                "--new_scenario",
+                "pcm_w_capex_build",
+            ]
+            + self.csv_arguments
+        )
+        project_id, transmission_id = (
+            result["column_overrides"][column]
+            for column in [
+                "project_specified_capacity_scenario_id",
+                "transmission_specified_capacity_scenario_id",
+            ]
+        )
+        # A new last column with the new scenario's values; the other
+        # columns and the line endings as they were
+        self.assertEqual(
+            self.read_scenarios_csv(),
+            "".join(
+                "{},{}\r\n".format(line, value)
+                for line, value in zip(
+                    before.split("\r\n"),
+                    ["pcm_w_capex_build", "", "1", project_id, transmission_id],
+                )
+            ),
+        )
+        self.assertEqual(
+            self.list_csv_files(),
+            sorted(
+                os.path.normpath(path)
+                for path in [
+                    "csv_structure.csv",
+                    "scenarios.csv",
+                    "project/capacity/specified_capacity/"
+                    "{}_pass_from_capex.csv".format(project_id),
+                    "project/capacity/specified_capacity/"
+                    "{}_pass_from_capex.txt".format(project_id),
+                    "transmission/capacity/specified_capacity/"
+                    "{}_pass_from_capex.csv".format(transmission_id),
+                    "transmission/capacity/specified_capacity/"
+                    "{}_pass_from_capex.txt".format(transmission_id),
+                ]
+            ),
+        )
+        self.assertEqual(result["csv_files"][-1], self.scenarios_csv)
+
+    def test_scenarios_csv_column_replaced_with_overwrite(self):
+        arguments = [
+            "--link",
+            "project_specified_capacity",
+            "--new_scenario",
+            "other",
+            "--scenarios_csv",
+            self.scenarios_csv,
+        ] + self.csv_arguments
+        before = self.read_scenarios_csv()
+        with self.assertRaisesRegex(ValueError, "already has a scenario named"):
+            self.run_command(arguments)
+        # Refused before anything was created
+        self.assertEqual(self.read_scenarios_csv(), before)
+        self.assertEqual(self.list_csv_files(), ["csv_structure.csv", "scenarios.csv"])
+        self.assertEqual(self.get_scenario_names(), ["capex", "pcm"])
+
+        result, _ = self.run_command(arguments + ["--overwrite"])
+        new_id = result["column_overrides"]["project_specified_capacity_scenario_id"]
+        self.assertEqual(
+            self.read_scenarios_csv().split("\r\n")[:5],
+            [
+                "optional_feature_or_subscenarios,pcm,other",
+                "of_transmission,,",
+                "temporal_scenario_id,1,1",
+                "project_specified_capacity_scenario_id,1,{}".format(new_id),
+                "transmission_specified_capacity_scenario_id,,",
+            ],
+        )
+
+    def test_name_made_safe_for_the_csv_loader(self):
+        # "-" in a subscenario file name starts a default subscenario ID
+        self.conn.execute(
+            "UPDATE scenarios SET scenario_name = 'capex-high' "
+            "WHERE scenario_name = 'capex';"
+        )
+        self.conn.commit()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--from_scenario",
+                    "capex-high",
+                    "--to_scenario",
+                    "pcm",
+                    "--link",
+                    "project_specified_capacity",
+                ]
+                + self.csv_arguments
+            )
+        new_id = result["column_overrides"]["project_specified_capacity_scenario_id"]
+        self.assertEqual(
+            os.path.basename(result["csv_files"][0]),
+            "{}_pass_from_capex_high.csv".format(new_id),
+        )
+        # ... and the database has the same name
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT name FROM subscenarios_project_specified_capacity "
+                "WHERE project_specified_capacity_scenario_id = ?;",
+                (new_id,),
+            ).fetchone(),
+            ("pass_from_capex_high",),
+        )
+
+    def test_out_of_sync_csv_directory_is_an_error_and_changes_nothing(self):
+        directory = os.path.join(
+            self.csv_location, "project", "capacity", "specified_capacity"
+        )
+        os.makedirs(directory)
+        # The ID the database will give the new subscenario is taken
+        with open(os.path.join(directory, "2_not_in_the_database.csv"), "w") as f:
+            f.write("project,period\n")
+        files_before = self.list_csv_files()
+        with self.assertRaisesRegex(ValueError, "out of sync"):
+            self.run_command(
+                [
+                    "--link",
+                    "transmission_specified_capacity",
+                    "--link",
+                    "project_specified_capacity",
+                    "--new_scenario",
+                    "never_created",
+                ]
+                + self.csv_arguments
+            )
+        # The transmission CSV written before the failure is removed, and
+        # the database has neither new subscenario
+        self.assertEqual(self.list_csv_files(), files_before)
+        for table, count in [
+            ("subscenarios_project_specified_capacity", 1),
+            ("subscenarios_transmission_specified_capacity", 0),
+        ]:
+            self.assertEqual(
+                self.conn.execute("SELECT COUNT(*) FROM {};".format(table)).fetchone(),
+                (count,),
+            )
+        self.assertEqual(self.get_scenario_names(), ["capex", "pcm"])
+
+    def test_bad_csv_arguments(self):
+        link = ["--link", "project_specified_capacity"]
+        for arguments, message in [
+            (["--csv_location", self.tmp_dir.name], "No csv_structure.csv found"),
+            (["--scenarios_csv", self.scenarios_csv], "requires --csv_location"),
+            (
+                self.csv_arguments
+                + ["--new_scenario", "a", "--scenarios_csv", "no_such.csv"],
+                "Scenarios CSV 'no_such.csv' not found",
+            ),
+            (
+                self.csv_arguments
+                + [
+                    "--new_scenario",
+                    "a",
+                    "--scenarios_csv",
+                    os.path.join(self.csv_location, "csv_structure.csv"),
+                ],
+                "is not a scenarios CSV",
+            ),
+        ]:
+            with self.assertRaisesRegex(ValueError, message):
+                self.run_command(link + arguments)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM subscenarios_project_specified_capacity;"
+            ).fetchone(),
+            (1,),
+        )
+
+    def test_subscenario_not_loaded_from_one_csv_per_id_is_an_error(self):
+        csv_structure = read_csv_structure(csv_location=self.csv_location)
+        self.assertEqual(
+            get_subscenario_csv_structure(
+                csv_structure, "project_specified_capacity_scenario_id"
+            )["path"],
+            "project/capacity/specified_capacity",
+        )
+        for column in ["temporal_scenario_id", "no_such_scenario_id"]:
+            with self.assertRaisesRegex(ValueError, "Cannot write input CSVs"):
+                get_subscenario_csv_structure(csv_structure, column)
 
 
 if __name__ == "__main__":
