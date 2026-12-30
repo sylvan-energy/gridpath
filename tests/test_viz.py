@@ -253,6 +253,25 @@ class TestViz(unittest.TestCase):
             ]
         )
 
+    def test_dispatch_plot_with_batch_size(self):
+        dispatch_plot.main(
+            [
+                "--database",
+                DB_PATH,
+                "--scenario",
+                "test",
+                "--load_zone",
+                "Zone1",
+                "--starting_tmp",
+                "20200101",
+                "--ending_tmp",
+                "20200102",
+                "--batch_size",
+                "1",
+                # "--show",
+            ]
+        )
+
     def test_energy_plot(self):
         energy_plot.main(
             [

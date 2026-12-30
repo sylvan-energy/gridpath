@@ -49,6 +49,20 @@ from viz.common_functions import (
     get_unit,
 )
 
+DEFAULT_BATCH_SIZE = 1000
+
+
+def _validate_batch_size(batch_size):
+    """
+    Validate that batch_size is a positive integer.
+    """
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size < 1
+    ):
+        raise ValueError("batch_size must be a positive integer.")
+
 
 def create_parser():
     parser = ArgumentParser(add_help=True, parents=[get_parent_parser()])
@@ -88,6 +102,15 @@ def create_parser():
     parser.add_argument(
         "--availability_iteration", default=0, type=int, help="Defaults to 0."
     )
+    parser.add_argument(
+        "--batch_size",
+        default=DEFAULT_BATCH_SIZE,
+        type=int,
+        help=(
+            "Maximum number of timepoints per database query batch. "
+            f"Defaults to {DEFAULT_BATCH_SIZE}."
+        ),
+    )
 
     return parser
 
@@ -99,6 +122,9 @@ def parse_arguments(arguments):
     """
     parser = create_parser()
     parsed_arguments = parser.parse_args(args=arguments)
+
+    if parsed_arguments.batch_size < 1:
+        parser.error("--batch_size must be at least 1.")
 
     return parsed_arguments
 
@@ -139,7 +165,9 @@ def get_timepoints(conn, scenario_id, starting_tmp=None, ending_tmp=None, stage_
     return tmps
 
 
-def _batch_query_with_timepoints(query_template, conn, timepoints, batch_size=1000):
+def _batch_query_with_timepoints(
+    query_template, conn, timepoints, batch_size=DEFAULT_BATCH_SIZE
+):
     """
     Helper function to batch large timepoint queries to avoid SQLite limit.
     Splits timepoints into batches and concatenates results.
@@ -150,6 +178,7 @@ def _batch_query_with_timepoints(query_template, conn, timepoints, batch_size=10
     :param batch_size: Max number of timepoints per query
     :return: Concatenated DataFrame or list of results
     """
+    _validate_batch_size(batch_size)
     all_dfs = []
 
     for i in range(0, len(timepoints), batch_size):
@@ -175,6 +204,7 @@ def get_power_by_tech_results(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
     Get results for power by technology for a given load_zone and set of
@@ -186,7 +216,8 @@ def get_power_by_tech_results(
     :param hydro_iteration:
     :param availability_iteration:
     :param stage:
-    :param timepoints
+    :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
 
@@ -202,7 +233,9 @@ def get_power_by_tech_results(
         AND timepoint IN ({{timepoints_str}})
         ;"""
 
-    df = _batch_query_with_timepoints(query_template, conn, timepoints)
+    df = _batch_query_with_timepoints(
+        query_template, conn, timepoints, batch_size=batch_size
+    )
     if not df.empty:
         df = df.pivot(index="timepoint", columns="technology")["power_mw"]
         return df
@@ -213,7 +246,9 @@ def get_power_by_tech_results(
         return index_only_df
 
 
-def _batch_execute_query(query_template, cursor, timepoints, batch_size=1000):
+def _batch_execute_query(
+    query_template, cursor, timepoints, batch_size=DEFAULT_BATCH_SIZE
+):
     """
     Helper function to batch large timepoint queries to avoid SQLite limit.
     Splits timepoints into batches and concatenates results.
@@ -224,6 +259,7 @@ def _batch_execute_query(query_template, cursor, timepoints, batch_size=1000):
     :param batch_size: Max number of timepoints per query
     :return: List of concatenated results
     """
+    _validate_batch_size(batch_size)
     all_results = []
 
     for i in range(0, len(timepoints), batch_size):
@@ -245,6 +281,7 @@ def get_variable_curtailment_results(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
     Get variable generator curtailment for a given load_zone and set of
@@ -257,6 +294,7 @@ def get_variable_curtailment_results(
     :param availability_iteration:
     :param stage:
     :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
     query_template = f"""SELECT scheduled_curtailment_mw
@@ -270,7 +308,7 @@ def get_variable_curtailment_results(
             AND timepoint IN ({{timepoints_str}})
             ;"""
 
-    results = _batch_execute_query(query_template, c, timepoints)
+    results = _batch_execute_query(query_template, c, timepoints, batch_size=batch_size)
     curtailment = [i[0] for i in results]
 
     return curtailment
@@ -285,10 +323,12 @@ def get_hydro_curtailment_results(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
     Get conventional hydro curtailment for a given load_zone and set of
     timepoints.
+    :param c:
     :param scenario_id:
     :param load_zone:
     :param weather_iteration:
@@ -296,6 +336,7 @@ def get_hydro_curtailment_results(
     :param availability_iteration:
     :param stage:
     :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
     query_template = f"""SELECT scheduled_curtailment_mw
@@ -309,7 +350,7 @@ def get_hydro_curtailment_results(
             AND timepoint IN ({{timepoints_str}})
             ;"""
 
-    results = _batch_execute_query(query_template, c, timepoints)
+    results = _batch_execute_query(query_template, c, timepoints, batch_size=batch_size)
     curtailment = [i[0] for i in results]
 
     return curtailment
@@ -324,6 +365,7 @@ def get_imports_exports_results(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
     Get imports/exports results for a given load_zone and set of timepoints.
@@ -335,6 +377,7 @@ def get_imports_exports_results(
     :param availability_iteration:
     :param stage:
     :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
     query_template = f"""SELECT net_imports_mw
@@ -348,7 +391,9 @@ def get_imports_exports_results(
         AND timepoint IN ({{timepoints_str}})
         ;"""
 
-    net_imports = _batch_execute_query(query_template, c, timepoints)
+    net_imports = _batch_execute_query(
+        query_template, c, timepoints, batch_size=batch_size
+    )
 
     # None values should only happen if the transmission feature was not
     # included
@@ -367,6 +412,7 @@ def get_market_participation_results(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
     Get market participation results for a given load_zone and set of timepoints.
@@ -378,6 +424,7 @@ def get_market_participation_results(
     :param availability_iteration:
     :param stage:
     :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
     query_template = f"""SELECT net_market_purchases_mw
@@ -391,7 +438,9 @@ def get_market_participation_results(
             AND timepoint IN ({{timepoints_str}})
             ;"""
 
-    market_participation = _batch_execute_query(query_template, c, timepoints)
+    market_participation = _batch_execute_query(
+        query_template, c, timepoints, batch_size=batch_size
+    )
 
     sales = []
     purchases = []
@@ -422,6 +471,7 @@ def get_load(
     availability_iteration,
     stage,
     timepoints,
+    batch_size=DEFAULT_BATCH_SIZE,
 ):
     """
 
@@ -432,7 +482,8 @@ def get_load(
     :param hydro_iteration:
     :param availability_iteration:
     :param stage:
-    :param timepoints
+    :param timepoints:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
 
@@ -447,7 +498,9 @@ def get_load(
         AND timepoint IN ({{timepoints_str}})
         ;"""
 
-    load_balance = _batch_execute_query(query_template, c, timepoints)
+    load_balance = _batch_execute_query(
+        query_template, c, timepoints, batch_size=batch_size
+    )
 
     load = [i[0] for i in load_balance]
     unserved_energy = [i[1] for i in load_balance]
@@ -465,6 +518,7 @@ def get_plotting_data(
     starting_tmp,
     ending_tmp,
     stage,
+    batch_size=DEFAULT_BATCH_SIZE,
     **kwargs,
 ):
     """
@@ -483,8 +537,10 @@ def get_plotting_data(
     :param starting_tmp:
     :param ending_tmp:
     :param stage:
+    :param batch_size: Max number of timepoints per query
     :return:
     """
+    _validate_batch_size(batch_size)
 
     c = conn.cursor()
 
@@ -503,6 +559,7 @@ def get_plotting_data(
         weather_iteration=weather_iteration,
         hydro_iteration=hydro_iteration,
         availability_iteration=availability_iteration,
+        batch_size=batch_size,
     )
 
     # Add x axis
@@ -536,6 +593,7 @@ def get_plotting_data(
         availability_iteration=availability_iteration,
         stage=stage,
         timepoints=timepoints,
+        batch_size=batch_size,
     )
     if curtailment_variable:
         df["Curtailment_Variable"] = curtailment_variable
@@ -550,6 +608,7 @@ def get_plotting_data(
         availability_iteration=availability_iteration,
         stage=stage,
         timepoints=timepoints,
+        batch_size=batch_size,
     )
     if curtailment_hydro:
         df["Curtailment_Hydro"] = curtailment_hydro
@@ -564,6 +623,7 @@ def get_plotting_data(
         availability_iteration=availability_iteration,
         stage=stage,
         timepoints=timepoints,
+        batch_size=batch_size,
     )
     if imports:
         df["Imports"] = imports
@@ -580,6 +640,7 @@ def get_plotting_data(
         availability_iteration=availability_iteration,
         stage=stage,
         timepoints=timepoints,
+        batch_size=batch_size,
     )
     if market_sales:
         df["Market_Sales"] = market_sales
@@ -596,6 +657,7 @@ def get_plotting_data(
         availability_iteration=availability_iteration,
         stage=stage,
         timepoints=timepoints,
+        batch_size=batch_size,
     )
 
     df["Load"] = load_balance[0]
@@ -851,6 +913,7 @@ def main(args=None):
         weather_iteration=parsed_args.weather_iteration,
         hydro_iteration=parsed_args.hydro_iteration,
         availability_iteration=parsed_args.availability_iteration,
+        batch_size=parsed_args.batch_size,
     )
 
     conn.close()
