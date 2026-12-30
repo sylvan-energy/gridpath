@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+from collections import OrderedDict
 from importlib import import_module
 import os.path
 import sys
@@ -59,7 +60,7 @@ PREREQUISITE_MODULE_NAMES = [
     "project.operations.carbon_emissions",
 ]
 
-# Note that we are checking sod_flat_block inputs have been added by the
+# Note that we are checking idx1_idx2_exceedance inputs have been added by the
 # policy_contribution module, which loops over all required compliance types
 NAME_OF_MODULE_BEING_TESTED = "project.policy.policy_contribution"
 IMPORTED_PREREQ_MODULES = list()
@@ -79,7 +80,7 @@ except ImportError:
     print("ERROR! Couldn't import module " + NAME_OF_MODULE_BEING_TESTED + " to test.")
 
 
-class TestSodFlatBlock(unittest.TestCase):
+class TestSodExceedance(unittest.TestCase):
     """ """
 
     def test_add_model_components(self):
@@ -130,6 +131,60 @@ class TestSodFlatBlock(unittest.TestCase):
             stage="",
         )
         instance = m.create_instance(data)
+
+        # Set: PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE
+        expected_exceedance = sorted(
+            [
+                ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 7),
+                ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 8),
+                ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 7),
+                ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 8),
+            ]
+        )
+        actual_exceedance = sorted(
+            [
+                (prj, policy, zone, prd, idx1, idx2)
+                for (
+                    prj,
+                    policy,
+                    zone,
+                    prd,
+                    idx1,
+                    idx2,
+                ) in instance.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE
+            ]
+        )
+        self.assertListEqual(expected_exceedance, actual_exceedance)
+
+        # Param: exceedance_cap_fac
+        expected_cap_fac = OrderedDict(
+            sorted(
+                {
+                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 7): 0.5,
+                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 8): 0.5,
+                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 7): 0.5,
+                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 8): 0.5,
+                }.items()
+            )
+        )
+        actual_cap_fac = OrderedDict(
+            sorted(
+                {
+                    (prj, policy, zone, prd, idx1, idx2): instance.exceedance_cap_fac[
+                        prj, policy, zone, prd, idx1, idx2
+                    ]
+                    for (
+                        prj,
+                        policy,
+                        zone,
+                        prd,
+                        idx1,
+                        idx2,
+                    ) in instance.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE
+                }.items()
+            )
+        )
+        self.assertDictEqual(expected_cap_fac, actual_cap_fac)
 
 
 if __name__ == "__main__":

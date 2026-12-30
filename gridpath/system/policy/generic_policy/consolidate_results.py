@@ -15,7 +15,10 @@
 
 import os.path
 
-from gridpath.system.policy.generic_policy import POLICY_ZONE_PRD_DF, POLICY_MH_DF
+from gridpath.system.policy.generic_policy import (
+    POLICY_ZONE_PRD_DF,
+    POLICY_IDX1_IDX2_DF,
+)
 
 
 def export_results(
@@ -50,9 +53,9 @@ def export_results(
             index=True,
         )
 
-    if m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ:
-        getattr(d, POLICY_MH_DF).to_csv(
-            os.path.join(results_dir, "system_month_hour_policy_requirements.csv"),
+    if m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ:
+        getattr(d, POLICY_IDX1_IDX2_DF).to_csv(
+            os.path.join(results_dir, "system_idx1_idx2_policy_requirements.csv"),
             sep=",",
             index=True,
         )

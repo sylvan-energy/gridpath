@@ -13,7 +13,6 @@
 # limitations under the License.
 
 
-from collections import OrderedDict
 from importlib import import_module
 import os.path
 import sys
@@ -60,7 +59,7 @@ PREREQUISITE_MODULE_NAMES = [
     "project.operations.carbon_emissions",
 ]
 
-# Note that we are checking sod_stor inputs have been added by the
+# Note that we are checking idx1_idx2_flat_block inputs have been added by the
 # policy_contribution module, which loops over all required compliance types
 NAME_OF_MODULE_BEING_TESTED = "project.policy.policy_contribution"
 IMPORTED_PREREQ_MODULES = list()
@@ -80,7 +79,7 @@ except ImportError:
     print("ERROR! Couldn't import module " + NAME_OF_MODULE_BEING_TESTED + " to test.")
 
 
-class TestSodStor(unittest.TestCase):
+class TestSodFlatBlock(unittest.TestCase):
     """ """
 
     def test_add_model_components(self):
@@ -131,40 +130,6 @@ class TestSodStor(unittest.TestCase):
             stage="",
         )
         instance = m.create_instance(data)
-
-        # Set: STOR_PROJECT_POLICY_ZONES
-        expected_stor_ppz = sorted(
-            [
-                ("Battery", "SLICE_OF_DAY", "SODZone1"),
-            ]
-        )
-        actual_stor_ppz = sorted(
-            [
-                (prj, policy, zone)
-                for (prj, policy, zone) in instance.STOR_PROJECT_POLICY_ZONES
-            ]
-        )
-        self.assertListEqual(expected_stor_ppz, actual_stor_ppz)
-
-        # Param: policy_stor_round_trip_efficiency
-        expected_rte = OrderedDict(
-            sorted(
-                {
-                    ("Battery", "SLICE_OF_DAY", "SODZone1"): 0.7,
-                }.items()
-            )
-        )
-        actual_rte = OrderedDict(
-            sorted(
-                {
-                    (prj, policy, zone): instance.policy_stor_round_trip_efficiency[
-                        prj, policy, zone
-                    ]
-                    for (prj, policy, zone) in instance.STOR_PROJECT_POLICY_ZONES
-                }.items()
-            )
-        )
-        self.assertDictEqual(expected_rte, actual_rte)
 
 
 if __name__ == "__main__":

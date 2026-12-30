@@ -32,10 +32,10 @@ def contribution_in_horizon(mod, prj, policy, zone, bt, h):
     return 0
 
 
-def contribution_in_month_hour(mod, prj, policy, zone, prd, mn, hr):
+def contribution_in_idx1_idx2(mod, prj, policy, zone, prd, idx1, idx2):
     """
-    Defaults to 0. SOD-type compliance types override this method.
-    Month-hour contributions are completely decoupled from timepoints and
+    Defaults to 0. The idx1_idx2 compliance types override this method.
+    These contributions are completely decoupled from timepoints and
     operational dispatch.
     """
     return 0

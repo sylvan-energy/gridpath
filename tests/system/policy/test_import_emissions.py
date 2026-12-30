@@ -109,7 +109,7 @@ class TestImportEmissionsHelpers(unittest.TestCase):
     def test_validate_import_rows_in_max_policies(self):
         """
         Rows mapped to a policy zone with a 'min' (or unspecified) horizon
-        requirement or with month-hour requirements are errors; rows of
+        requirement or with idx1-idx2 requirements are errors; rows of
         'max'-only zones are fine.
         """
         conn = sqlite3.connect(":memory:")
@@ -117,7 +117,7 @@ class TestImportEmissionsHelpers(unittest.TestCase):
         c.execute("""CREATE TABLE inputs_system_policy_requirements
             (policy_requirement_scenario_id, policy_name, policy_zone,
             policy_requirement_sense)""")
-        c.execute("""CREATE TABLE inputs_system_policy_month_hour_requirements
+        c.execute("""CREATE TABLE inputs_system_policy_idx1_idx2_requirements
             (policy_requirement_scenario_id, policy_name, policy_zone)""")
         c.executemany(
             "INSERT INTO inputs_system_policy_requirements VALUES (?, ?, ?, ?)",
@@ -130,7 +130,7 @@ class TestImportEmissionsHelpers(unittest.TestCase):
             ],
         )
         c.execute(
-            "INSERT INTO inputs_system_policy_month_hour_requirements VALUES (?, ?, ?)",
+            "INSERT INTO inputs_system_policy_idx1_idx2_requirements VALUES (?, ?, ?)",
             (5, "SOD", "Zone1"),
         )
         df = pd.DataFrame(

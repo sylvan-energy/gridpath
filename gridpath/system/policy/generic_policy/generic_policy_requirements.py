@@ -21,6 +21,14 @@ must be at least the requirement) and can instead be declared a ceiling
 (``policy_requirement_sense`` = ``max``: the contributions may not exceed the
 requirement), e.g. a cap on the emissions or the generation of the projects
 mapped to the policy.
+
+Requirements can instead be defined by period and a generic, user-defined
+two-level index, (``policy_idx1``, ``policy_idx2``). Both are integer labels
+that are not tied to the calendar or the timepoints: ``policy_idx1`` is the
+outer group, within which storage balances its charging and discharging, and
+``policy_idx2`` is the slot within the group. For example, they are the month
+and the hour of the day for a slice-of-day requirement, or the month and a
+constant 1 for a requirement with a single value per month.
 """
 
 import csv
@@ -35,7 +43,10 @@ from gridpath.auxiliary.validations import (
 )
 from gridpath.common_functions import create_results_df, update_results_df
 
-from gridpath.system.policy.generic_policy import POLICY_ZONE_PRD_DF, POLICY_MH_DF
+from gridpath.system.policy.generic_policy import (
+    POLICY_ZONE_PRD_DF,
+    POLICY_IDX1_IDX2_DF,
+)
 
 MIN = "min"
 MAX = "max"
@@ -62,6 +73,11 @@ def add_model_components(
     |                                                                         |
     | Four-dimensional set of the policy, policy zone, balancing type and     |
     | horizon combinations with a horizon-level requirement.                  |
+    +-------------------------------------------------------------------------+
+    | | :code:`POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ`                         |
+    |                                                                         |
+    | Five-dimensional set of the policy, policy zone, period, idx1 and idx2  |
+    | combinations with an idx1-idx2 requirement.                             |
     +-------------------------------------------------------------------------+
 
     |
@@ -103,6 +119,13 @@ def add_model_components(
     | e.g. an emissions intensity per MWh of those projects' output; applied  |
     | in the policy target balance.                                           |
     +-------------------------------------------------------------------------+
+    | | :code:`policy_idx1_idx2_requirement`                                  |
+    | | *Defined over*: :code:`POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ`         |
+    | | *Within*: :code:`NonNegativeReals`                                    |
+    | | *Default*: :code:`0`                                                  |
+    |                                                                         |
+    | The requirement in each (period, idx1, idx2).                           |
+    +-------------------------------------------------------------------------+
 
     |
 
@@ -114,6 +137,11 @@ def add_model_components(
     |                                                                         |
     | The requirement: the scalar part plus the load coefficient times the    |
     | load in the mapped load zones over the horizon.                         |
+    +-------------------------------------------------------------------------+
+    | | :code:`Policy_Zone_Idx1_Idx2_Requirement`                             |
+    | | *Defined over*: :code:`POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ`         |
+    |                                                                         |
+    | The requirement in each (period, idx1, idx2).                           |
     +-------------------------------------------------------------------------+
 
     :param m:
@@ -158,11 +186,11 @@ def add_model_components(
 
     # Load zones included in the function of load policy requirement
     m.POLICIES_ZONE_LOAD_ZONES = Set(dimen=3, within=m.POLICIES_ZONES * m.LOAD_ZONES)
-    m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ = Set(dimen=5)
-    m.policy_month_hour_requirement = Param(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ, within=NonNegativeReals, default=0
+    m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ = Set(dimen=5)
+    m.policy_idx1_idx2_requirement = Param(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ, within=NonNegativeReals, default=0
     )
-    m.POLICIES_ZONE_LOAD_ZONES_MONTH_HOUR = Set(dimen=5)
+    m.POLICIES_ZONE_LOAD_ZONES_IDX1_IDX2 = Set(dimen=5)
 
     def policy_requirement_rule(mod, policy_name, policy_zone, bt, h):
         """
@@ -204,16 +232,16 @@ def add_model_components(
         rule=policy_requirement_rule,
     )
 
-    def policy_month_hour_requirement_rule(
-        mod, policy_name, policy_zone, period, mn, hr
+    def policy_idx1_idx2_requirement_rule(
+        mod, policy_name, policy_zone, period, idx1, idx2
     ):
-        return mod.policy_month_hour_requirement[
-            policy_name, policy_zone, period, mn, hr
+        return mod.policy_idx1_idx2_requirement[
+            policy_name, policy_zone, period, idx1, idx2
         ]
 
-    m.Policy_Zone_Month_Hour_Requirement = Expression(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-        rule=policy_month_hour_requirement_rule,
+    m.Policy_Zone_Idx1_Idx2_Requirement = Expression(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+        rule=policy_idx1_idx2_requirement_rule,
     )
 
 
@@ -249,7 +277,7 @@ def load_model_data(
     )
 
     horizon_policy_zones = set()
-    month_hour_policy_zones = set()
+    idx1_idx2_policy_zones = set()
 
     # Load horizon requirements if present
     policy_requirements_file = os.path.join(input_dir, "policy_requirements.tab")
@@ -281,33 +309,35 @@ def load_model_data(
     else:
         data_portal.data()["POLICIES_ZONE_BLN_TYPE_HRZS_WITH_REQ"] = {None: []}
 
-    # Load month-hour requirements if present
-    mh_requirements_file = os.path.join(input_dir, "policy_month_hour_requirements.tab")
-    if os.path.exists(mh_requirements_file):
+    # Load idx1-idx2 requirements if present
+    idx1_idx2_requirements_file = os.path.join(
+        input_dir, "policy_idx1_idx2_requirements.tab"
+    )
+    if os.path.exists(idx1_idx2_requirements_file):
         data_portal.load(
-            filename=mh_requirements_file,
-            index=m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-            param=m.policy_month_hour_requirement,
+            filename=idx1_idx2_requirements_file,
+            index=m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+            param=m.policy_idx1_idx2_requirement,
         )
-        with open(mh_requirements_file, "r") as f:
+        with open(idx1_idx2_requirements_file, "r") as f:
             reader = csv.DictReader(f, delimiter="\t")
             for row in reader:
-                month_hour_policy_zones.add((row["policy_name"], row["policy_zone"]))
+                idx1_idx2_policy_zones.add((row["policy_name"], row["policy_zone"]))
     else:
-        data_portal.data()["POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ"] = {None: []}
+        data_portal.data()["POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ"] = {None: []}
 
-    # Validate no policy name appears in both horizon and month-hour requirements
+    # Validate no policy name appears in both horizon and idx1-idx2 requirements
     horizon_policies = {p for (p, z) in horizon_policy_zones}
-    month_hour_policies = {p for (p, z) in month_hour_policy_zones}
-    overlap = horizon_policies.intersection(month_hour_policies)
+    idx1_idx2_policies = {p for (p, z) in idx1_idx2_policy_zones}
+    overlap = horizon_policies.intersection(idx1_idx2_policies)
     if overlap:
         overlap_fmt = ", ".join(sorted(overlap))
         raise ValueError(
-            "A policy can be either horizon or month-hour based, not both. "
+            "A policy can be either horizon or idx1-idx2 based, not both. "
             f"Found overlaps for: {overlap_fmt}"
         )
 
-    data_portal.data()["POLICIES_ZONE_LOAD_ZONES_MONTH_HOUR"] = {None: []}
+    data_portal.data()["POLICIES_ZONE_LOAD_ZONES_IDX1_IDX2"] = {None: []}
 
     # Load zone map for horizon percent-of-load targets if present
     map_filename = os.path.join(input_dir, "policy_zone_load_zone_map.tab")
@@ -399,10 +429,10 @@ def get_inputs_from_database(
     )
 
     c3 = conn.cursor()
-    month_hour_policy_requirements = c3.execute(
-        """SELECT policy_name, policy_zone, period, policy_month, policy_hour,
+    idx1_idx2_policy_requirements = c3.execute(
+        """SELECT policy_name, policy_zone, period, policy_idx1, policy_idx2,
         policy_requirement
-        FROM inputs_system_policy_month_hour_requirements
+        FROM inputs_system_policy_idx1_idx2_requirements
         JOIN
         (SELECT DISTINCT period
         FROM inputs_temporal
@@ -425,7 +455,7 @@ def get_inputs_from_database(
         )
     )
 
-    return policy_requirements, lz_mapping, month_hour_policy_requirements
+    return policy_requirements, lz_mapping, idx1_idx2_policy_requirements
 
 
 def validate_inputs(
@@ -526,7 +556,7 @@ def write_model_inputs(
     (
         policy_requirements,
         lz_mapping,
-        month_hour_policy_requirements,
+        idx1_idx2_policy_requirements,
     ) = get_inputs_from_database(
         scenario_id,
         subscenarios,
@@ -574,8 +604,8 @@ def write_model_inputs(
                 # It's OK if targets are not specified; they default to 0
                 writer.writerow(["." if i is None else i for i in row])
 
-    month_hour_rows = [row for row in month_hour_policy_requirements]
-    if month_hour_rows:
+    idx1_idx2_rows = [row for row in idx1_idx2_policy_requirements]
+    if idx1_idx2_rows:
         with open(
             os.path.join(
                 scenario_directory,
@@ -585,7 +615,7 @@ def write_model_inputs(
                 subproblem,
                 stage,
                 "inputs",
-                "policy_month_hour_requirements.tab",
+                "policy_idx1_idx2_requirements.tab",
             ),
             "w",
             newline="",
@@ -596,12 +626,12 @@ def write_model_inputs(
                     "policy_name",
                     "policy_zone",
                     "period",
-                    "policy_month",
-                    "policy_hour",
+                    "policy_idx1",
+                    "policy_idx2",
                     "policy_requirement",
                 ]
             )
-            for row in month_hour_rows:
+            for row in idx1_idx2_rows:
                 replace_nulls = ["." if i is None else i for i in row]
                 writer.writerow(replace_nulls)
 
@@ -682,21 +712,28 @@ def export_results(
 
         update_results_df(getattr(d, POLICY_ZONE_PRD_DF), results_df)
 
-    if m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ:
-        results_columns = ["policy_month_hour_requirement"]
+    if m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ:
+        results_columns = ["policy_idx1_idx2_requirement"]
         data = [
-            [p, z, prd, mn, hr, m.policy_month_hour_requirement[p, z, prd, mn, hr]]
-            for (p, z, prd, mn, hr) in m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+            [
+                p,
+                z,
+                prd,
+                idx1,
+                idx2,
+                m.policy_idx1_idx2_requirement[p, z, prd, idx1, idx2],
+            ]
+            for (p, z, prd, idx1, idx2) in m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
         ]
         results_df = create_results_df(
             index_columns=[
                 "policy_name",
                 "policy_zone",
                 "period",
-                "policy_month",
-                "policy_hour",
+                "policy_idx1",
+                "policy_idx2",
             ],
             results_columns=results_columns,
             data=data,
         )
-        update_results_df(getattr(d, POLICY_MH_DF), results_df)
+        update_results_df(getattr(d, POLICY_IDX1_IDX2_DF), results_df)

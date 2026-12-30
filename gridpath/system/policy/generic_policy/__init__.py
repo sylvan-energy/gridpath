@@ -17,7 +17,7 @@ import pandas as pd
 from gridpath.auxiliary.db_interface import import_csv
 
 POLICY_ZONE_PRD_DF = "policy_zone_period_df"
-POLICY_MH_DF = "policy_month_hour_df"
+POLICY_IDX1_IDX2_DF = "policy_idx1_idx2_df"
 
 
 def export_results(
@@ -49,25 +49,25 @@ def export_results(
     p_z_bt_h_df.sort_index(inplace=True)
     setattr(d, POLICY_ZONE_PRD_DF, p_z_bt_h_df)
 
-    if m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ:
-        p_z_prd_mn_hr_df = pd.DataFrame(
+    if m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ:
+        p_z_prd_idx1_idx2_df = pd.DataFrame(
             columns=[
                 "policy_name",
                 "policy_zone",
                 "period",
-                "policy_month",
-                "policy_hour",
+                "policy_idx1",
+                "policy_idx2",
             ],
             data=[
-                [p, z, prd, mn, hr]
-                for (p, z, prd, mn, hr) in m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+                [p, z, prd, idx1, idx2]
+                for (p, z, prd, idx1, idx2) in m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
             ],
         ).set_index(
-            ["policy_name", "policy_zone", "period", "policy_month", "policy_hour"]
+            ["policy_name", "policy_zone", "period", "policy_idx1", "policy_idx2"]
         )
 
-        p_z_prd_mn_hr_df.sort_index(inplace=True)
-        setattr(d, POLICY_MH_DF, p_z_prd_mn_hr_df)
+        p_z_prd_idx1_idx2_df.sort_index(inplace=True)
+        setattr(d, POLICY_IDX1_IDX2_DF, p_z_prd_idx1_idx2_df)
 
 
 def import_results_into_database(
@@ -116,5 +116,5 @@ def import_results_into_database(
         stage=stage,
         quiet=quiet,
         results_directory=results_directory,
-        which_results="system_month_hour_policy_requirements",
+        which_results="system_idx1_idx2_policy_requirements",
     )

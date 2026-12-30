@@ -13,10 +13,10 @@
 # limitations under the License.
 
 """
-Exceedance SOD compliance type.
+Exceedance idx1-idx2 compliance type.
 
-Contributes cap_fac[g, policy, zone, period, month, hour] * Capacity_MW[g, period]
-for each (period, month, hour) in a month-hour policy requirement. Completely
+Contributes cap_fac[g, policy, zone, period, idx1, idx2] * Capacity_MW[g, period]
+for each (period, idx1, idx2) in an idx1-idx2 policy requirement. Completely
 decoupled from operational timepoints.
 """
 
@@ -38,20 +38,20 @@ def add_model_components(
     subproblem,
     stage,
 ):
-    m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE = Set(dimen=6)
+    m.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE = Set(dimen=6)
     m.exceedance_cap_fac = Param(
-        m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE, within=Reals
+        m.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE, within=Reals
     )
 
 
-def contribution_in_month_hour(mod, prj, policy, zone, prd, mn, hr):
+def contribution_in_idx1_idx2(mod, prj, policy, zone, prd, idx1, idx2):
     """
-    Capacity-weighted contribution in a (period, month, hour).
+    Capacity-weighted contribution in a (period, idx1, idx2).
     Returns 0 if this project has no exceedance value for the given index.
-    Only valid for month-hour policy requirements.
+    Only valid for idx1-idx2 policy requirements.
     """
-    idx = (prj, policy, zone, prd, mn, hr)
-    if idx in mod.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE:
+    idx = (prj, policy, zone, prd, idx1, idx2)
+    if idx in mod.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE:
         return mod.exceedance_cap_fac[idx] * mod.Capacity_MW[prj, prd]
     else:
         return 0
@@ -81,7 +81,7 @@ def load_model_data(
     if os.path.exists(exceedance_file):
         data_portal.load(
             filename=exceedance_file,
-            index=m.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE,
+            index=m.PRJ_POLICY_ZONE_PRD_IDX1_IDX2_EXCEEDANCE,
             param=m.exceedance_cap_fac,
         )
 
@@ -99,7 +99,7 @@ def get_inputs_from_database(
     c = conn.cursor()
     return c.execute(
         """SELECT ppz.project, ppz.policy_name, ppz.policy_zone,
-        ev.period, ev.policy_month, ev.policy_hour, ev.cap_fac
+        ev.period, ev.policy_idx1, ev.policy_idx2, ev.cap_fac
         FROM
         (SELECT project
             FROM inputs_project_portfolios
@@ -121,7 +121,7 @@ def get_inputs_from_database(
          WHERE policy_zone_scenario_id = {policy_zone_scenario}) as relevant_zones
         USING (policy_name, policy_zone)
         WHERE ppz.project_policy_zone_scenario_id = {project_policy_zone_scenario}
-        AND ppz.compliance_type = 'sod_exceedance';
+        AND ppz.compliance_type = 'idx1_idx2_exceedance';
         """.format(
             portfolio=subscenarios.PROJECT_PORTFOLIO_SCENARIO_ID,
             temporal=subscenarios.TEMPORAL_SCENARIO_ID,
@@ -199,8 +199,8 @@ def write_model_inputs(
                     "policy_name",
                     "policy_zone",
                     "period",
-                    "policy_month",
-                    "policy_hour",
+                    "policy_idx1",
+                    "policy_idx2",
                     "cap_fac",
                 ]
             )

@@ -13,18 +13,18 @@
 # limitations under the License.
 
 """
-Flat-block SOD compliance type.
+Flat-block idx1-idx2 compliance type.
 
-Contributes the project's full capacity (MW) in every (period, month, hour)
-covered by a month-hour policy requirement. Completely decoupled from
+Contributes the project's full capacity (MW) in every (period, idx1, idx2)
+covered by an idx1-idx2 policy requirement. Completely decoupled from
 operational timepoints — no connection to dispatch or energy accounting.
 """
 
 
-def contribution_in_month_hour(mod, prj, policy, zone, prd, mn, hr):
+def contribution_in_idx1_idx2(mod, prj, policy, zone, prd, idx1, idx2):
     """
-    Full capacity counts in every SOD hour, regardless of dispatch.
-    Only valid for month-hour policy requirements.
+    Full capacity counts in every (idx1, idx2), regardless of dispatch.
+    Only valid for idx1-idx2 policy requirements.
     """
     if (prj, prd) in mod.PRJ_OPR_PRDS:
         return mod.Capacity_MW[prj, prd]
