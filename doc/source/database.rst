@@ -87,6 +87,10 @@ Load Zone Inputs
 
 .. automodule:: db.csvs_test_examples.system_load.load_zones.doc
 
+**Load balance parameters**
+
+.. automodule:: db.csvs_test_examples.system_load.load_balance.doc
+
 ***********
 System Load
 ***********
