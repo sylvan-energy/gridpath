@@ -6387,18 +6387,24 @@ CREATE TABLE inputs_system_policy_requirements
                  subproblem_id, stage_id, balancing_type_horizon, horizon)
 );
 
-DROP TABLE IF EXISTS inputs_system_policy_month_hour_requirements;
-CREATE TABLE inputs_system_policy_month_hour_requirements
+-- Requirements by period and a generic, user-defined two-level index. Both
+-- levels are integer labels that are not tied to the calendar or timepoints:
+-- policy_idx1 is the outer group, within which storage balances its charging
+-- and discharging (idx1_idx2_stor compliance type); policy_idx2 is the slot
+-- within the group. For example, month and hour of the day, or month and a
+-- constant 1 for a single value per month.
+DROP TABLE IF EXISTS inputs_system_policy_idx1_idx2_requirements;
+CREATE TABLE inputs_system_policy_idx1_idx2_requirements
 (
     policy_requirement_scenario_id INTEGER,
     policy_name                    TEXT,
     policy_zone                    TEXT,
     period                         INTEGER,
-    policy_month                   INTEGER,
-    policy_hour                    INTEGER,
+    policy_idx1                    INTEGER,
+    policy_idx2                    INTEGER,
     policy_requirement             FLOAT,
     PRIMARY KEY (policy_requirement_scenario_id, policy_name, policy_zone,
-                 period, policy_month, policy_hour)
+                 period, policy_idx1, policy_idx2)
 );
 
 -- If the policy requirement is specified as a function of load, we need to also
@@ -6485,7 +6491,7 @@ CREATE TABLE inputs_project_policy_zones
     f_slope                         FLOAT, -- frac power in tmp
     f_intercept                     FLOAT, -- frac capacity in tmp
     exceedance_values_scenario_id   INTEGER,
-    sod_stor_rte                    FLOAT,
+    idx1_idx2_stor_rte              FLOAT,
     PRIMARY KEY (project_policy_zone_scenario_id, project, policy_name,
                  policy_zone),
     FOREIGN KEY (project_policy_zone_scenario_id) REFERENCES
@@ -6605,6 +6611,8 @@ CREATE TABLE inputs_market_policy_timepoint_emissions
             (market, tmp_import_emissions_scenario_id)
 );
 
+-- Capacity factors of the idx1_idx2_exceedance compliance type; see
+-- inputs_system_policy_idx1_idx2_requirements for policy_idx1 and policy_idx2
 DROP TABLE IF EXISTS subscenarios_project_policy_exceedance_values;
 CREATE TABLE subscenarios_project_policy_exceedance_values
 (
@@ -6621,11 +6629,11 @@ CREATE TABLE inputs_project_policy_exceedance_values
     project                       TEXT,
     exceedance_values_scenario_id INTEGER,
     period                        INTEGER,
-    policy_month                  INTEGER,
-    policy_hour                   INTEGER,
+    policy_idx1                   INTEGER,
+    policy_idx2                   INTEGER,
     cap_fac                       FLOAT,
-    PRIMARY KEY (project, exceedance_values_scenario_id, period, policy_month,
-                 policy_hour),
+    PRIMARY KEY (project, exceedance_values_scenario_id, period, policy_idx1,
+                 policy_idx2),
     FOREIGN KEY (project, exceedance_values_scenario_id) REFERENCES
         subscenarios_project_policy_exceedance_values (project, exceedance_values_scenario_id)
 );
@@ -9477,8 +9485,8 @@ CREATE TABLE results_system_market_policy_imports
 
 
 
-DROP TABLE IF EXISTS results_project_policy_month_hour_contributions;
-CREATE TABLE results_project_policy_month_hour_contributions
+DROP TABLE IF EXISTS results_project_policy_idx1_idx2_contributions;
+CREATE TABLE results_project_policy_idx1_idx2_contributions
 (
     scenario_id            INTEGER,
     project                VARCHAR(64),
@@ -9488,18 +9496,18 @@ CREATE TABLE results_project_policy_month_hour_contributions
     policy_name            TEXT,
     policy_zone            TEXT,
     period                 INTEGER,
-    policy_month           INTEGER,
-    policy_hour            INTEGER,
+    policy_idx1            INTEGER,
+    policy_idx2            INTEGER,
     subproblem_id          INTEGER,
     stage_id               INTEGER,
     contribution_mw        FLOAT,
     PRIMARY KEY (scenario_id, project, weather_iteration, hydro_iteration,
                  availability_iteration, policy_name, policy_zone, period,
-                 policy_month, policy_hour, subproblem_id, stage_id)
+                 policy_idx1, policy_idx2, subproblem_id, stage_id)
 );
 
-DROP TABLE IF EXISTS results_system_month_hour_policy_requirements;
-CREATE TABLE results_system_month_hour_policy_requirements
+DROP TABLE IF EXISTS results_system_idx1_idx2_policy_requirements;
+CREATE TABLE results_system_idx1_idx2_policy_requirements
 (
     scenario_id                   INTEGER,
     policy_name                   TEXT,
@@ -9510,15 +9518,15 @@ CREATE TABLE results_system_month_hour_policy_requirements
     subproblem_id                 INTEGER,
     stage_id                      INTEGER,
     period                        INTEGER,
-    policy_month                  INTEGER,
-    policy_hour                   INTEGER,
-    policy_month_hour_requirement FLOAT,
-    policy_month_hour_requirement_shortage FLOAT,
+    policy_idx1                   INTEGER,
+    policy_idx2                   INTEGER,
+    policy_idx1_idx2_requirement  FLOAT,
+    policy_idx1_idx2_requirement_shortage FLOAT,
     dual FLOAT,
-    policy_month_hour_requirement_marginal_cost_per_unit FLOAT,
+    policy_idx1_idx2_requirement_marginal_cost_per_unit FLOAT,
     PRIMARY KEY (scenario_id, policy_name, policy_zone, weather_iteration,
                  hydro_iteration, availability_iteration, subproblem_id,
-                 stage_id, period, policy_month, policy_hour)
+                 stage_id, period, policy_idx1, policy_idx2)
 );
 
 -- PRM balance

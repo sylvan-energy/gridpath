@@ -46,9 +46,9 @@ SUPPORTED_COMPLIANCE_TYPES = [
     "flat_horizon",
     "stor_losses",
     "emissions",
-    "sod_flat_block",
-    "sod_exceedance",
-    "sod_stor",
+    "idx1_idx2_flat_block",
+    "idx1_idx2_exceedance",
+    "idx1_idx2_stor",
 ]
 
 
@@ -160,26 +160,30 @@ def add_model_components(
 
     m.PRJ_POLICY_ZONE_OPR_TMPS = Set(dimen=4, initialize=prj_policy_zone_opr_tmps_init)
 
-    # (project, policy, zone, period, month, hour) for month-hour requirements.
-    # Completely decoupled from timepoints — SOD-type compliance types use this.
+    # (project, policy, zone, period, idx1, idx2) for idx1-idx2 requirements.
+    # Completely decoupled from timepoints — the idx1_idx2 compliance types use this.
     # Only periods in which the project is operational are included: a
     # project mapped to a policy but not yet built or already retired in a
     # requirement period has no capacity there, so it cannot contribute (and
     # compliance-type rules that look up Capacity_MW would fail on the index).
-    def prj_policy_zone_prds_month_hours_init(mod):
-        prds_month_hours_by_policy_zone = {}
-        for p, z, prd, mn, hr in mod.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ:
-            prds_month_hours_by_policy_zone.setdefault((p, z), []).append((prd, mn, hr))
+    def prj_policy_zone_prds_idx1_idx2_init(mod):
+        prds_idx1_idx2_by_policy_zone = {}
+        for p, z, prd, idx1, idx2 in mod.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ:
+            prds_idx1_idx2_by_policy_zone.setdefault((p, z), []).append(
+                (prd, idx1, idx2)
+            )
 
         return [
-            (prj, policy, zone, prd, mn, hr)
+            (prj, policy, zone, prd, idx1, idx2)
             for (prj, policy, zone) in mod.PROJECT_POLICY_ZONES
-            for (prd, mn, hr) in prds_month_hours_by_policy_zone.get((policy, zone), [])
+            for (prd, idx1, idx2) in prds_idx1_idx2_by_policy_zone.get(
+                (policy, zone), []
+            )
             if (prj, prd) in mod.PRJ_OPR_PRDS
         ]
 
-    m.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS = Set(
-        dimen=6, initialize=prj_policy_zone_prds_month_hours_init
+    m.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2 = Set(
+        dimen=6, initialize=prj_policy_zone_prds_idx1_idx2_init
     )
 
     # Expressions
@@ -218,25 +222,25 @@ def add_model_components(
     #     m.PRJ_POLICY_ZONE_OPR_TMPSS, rule=contribution_in_horizon
     # )
 
-    def contribution_in_month_hour(mod, prj, policy, zone, prd, mn, hr):
+    def contribution_in_idx1_idx2(mod, prj, policy, zone, prd, idx1, idx2):
         """
-        SOD-type contribution per (period, month, hour), completely decoupled
-        from operational timepoints. Non-SOD types default to 0.
+        Contribution per (period, idx1, idx2), completely decoupled
+        from operational timepoints. Other types default to 0.
         """
         compliance_type = mod.compliance_type[prj, policy, zone]
         if hasattr(
-            imported_compliance_modules[compliance_type], "contribution_in_month_hour"
+            imported_compliance_modules[compliance_type], "contribution_in_idx1_idx2"
         ):
             return imported_compliance_modules[
                 compliance_type
-            ].contribution_in_month_hour(mod, prj, policy, zone, prd, mn, hr)
+            ].contribution_in_idx1_idx2(mod, prj, policy, zone, prd, idx1, idx2)
         else:
-            return compliance_type_init.contribution_in_month_hour(
-                mod, prj, policy, zone, prd, mn, hr
+            return compliance_type_init.contribution_in_idx1_idx2(
+                mod, prj, policy, zone, prd, idx1, idx2
             )
 
-    m.Policy_Contribution_in_Month_Hour = Expression(
-        m.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS, rule=contribution_in_month_hour
+    m.Policy_Contribution_in_Idx1_Idx2 = Expression(
+        m.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2, rule=contribution_in_idx1_idx2
     )
 
 
@@ -391,33 +395,33 @@ def export_results(
                 index=True,
             )
 
-    # Month-hour contributions (SOD-type compliance types only)
-    if m.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS:
-        mh_data = [
+    # idx1-idx2 contributions (idx1_idx2 compliance types only)
+    if m.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2:
+        idx1_idx2_data = [
             [
                 prj,
                 p,
                 z,
                 prd,
-                mn,
-                hr,
-                value(m.Policy_Contribution_in_Month_Hour[prj, p, z, prd, mn, hr]),
+                idx1,
+                idx2,
+                value(m.Policy_Contribution_in_Idx1_Idx2[prj, p, z, prd, idx1, idx2]),
             ]
-            for (prj, p, z, prd, mn, hr) in m.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS
+            for (prj, p, z, prd, idx1, idx2) in m.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2
         ]
-        mh_results_df = create_results_df(
+        idx1_idx2_results_df = create_results_df(
             index_columns=[
                 "project",
                 "policy_name",
                 "policy_zone",
                 "period",
-                "policy_month",
-                "policy_hour",
+                "policy_idx1",
+                "policy_idx2",
             ],
             results_columns=["contribution_mw"],
-            data=mh_data,
+            data=idx1_idx2_data,
         )
-        mh_results_df.to_csv(
+        idx1_idx2_results_df.to_csv(
             os.path.join(
                 scenario_directory,
                 weather_iteration,
@@ -426,7 +430,7 @@ def export_results(
                 subproblem,
                 stage,
                 "results",
-                "project_policy_month_hour_contributions.csv",
+                "project_policy_idx1_idx2_contributions.csv",
             ),
             sep=",",
             index=True,
@@ -461,7 +465,7 @@ def get_inputs_from_database(
     # Energy target zone
     project_policy_zones = c.execute(
         f"""SELECT project, policy_name, policy_zone, compliance_type,
-        f_slope, f_intercept, exceedance_values_scenario_id, sod_stor_rte
+        f_slope, f_intercept, exceedance_values_scenario_id, idx1_idx2_stor_rte
         FROM
         -- Get projects from portfolio only
         (SELECT project
@@ -471,7 +475,7 @@ def get_inputs_from_database(
         LEFT OUTER JOIN
         -- Get energy_target zones for those projects
         (SELECT project, policy_name, policy_zone, compliance_type,
-        f_slope, f_intercept, exceedance_values_scenario_id, sod_stor_rte
+        f_slope, f_intercept, exceedance_values_scenario_id, idx1_idx2_stor_rte
             FROM inputs_project_policy_zones
             WHERE project_policy_zone_scenario_id = {subscenarios.PROJECT_POLICY_ZONE_SCENARIO_ID}
         ) as prj_energy_target_zone_tbl
@@ -646,7 +650,7 @@ def write_model_inputs(
                 "f_slope",
                 "f_intercept",
                 "exceedance_values_scenario_id",
-                "sod_stor_rte",
+                "idx1_idx2_stor_rte",
             ]
         )
 
@@ -731,7 +735,7 @@ def import_results_into_database(
         )
 
     if os.path.exists(
-        os.path.join(results_directory, "project_policy_month_hour_contributions.csv")
+        os.path.join(results_directory, "project_policy_idx1_idx2_contributions.csv")
     ):
         import_csv(
             conn=db,
@@ -744,5 +748,5 @@ def import_results_into_database(
             stage=stage,
             quiet=quiet,
             results_directory=results_directory,
-            which_results="project_policy_month_hour_contributions",
+            which_results="project_policy_idx1_idx2_contributions",
         )

@@ -51,9 +51,9 @@ def add_model_components(
             ]
             for (policy, zone, bt, h) in mod.POLICIES_ZONE_BLN_TYPE_HRZS_WITH_REQ
         )
-        month_hour_penalties = sum(
-            mod.Policy_Month_Hour_Requirement_Shortage_Expression[
-                policy, zone, period, mn, hr
+        idx1_idx2_penalties = sum(
+            mod.Policy_Idx1_Idx2_Requirement_Shortage_Expression[
+                policy, zone, period, idx1, idx2
             ]
             * mod.policy_zone_violation_penalty_per_unit[policy, zone]
             * mod.number_years_represented[period]
@@ -62,11 +62,11 @@ def add_model_components(
                 policy,
                 zone,
                 period,
-                mn,
-                hr,
-            ) in mod.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+                idx1,
+                idx2,
+            ) in mod.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
         )
-        return horizon_penalties + month_hour_penalties
+        return horizon_penalties + idx1_idx2_penalties
 
     m.Total_Policy_Target_Balance_Penalty_Costs = Expression(
         rule=total_penalty_costs_rule

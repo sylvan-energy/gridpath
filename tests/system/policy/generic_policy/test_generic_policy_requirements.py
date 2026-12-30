@@ -230,8 +230,8 @@ class TestHorizonEnergyTarget(unittest.TestCase):
         )
         self.assertDictEqual(expected_base_coeff, actual_base_coeff)
 
-        # Set: POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
-        expected_p_zone_prd_mh = sorted(
+        # Set: POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
+        expected_p_zone_prd_idx1_idx2 = sorted(
             [
                 ("SLICE_OF_DAY", "SODZone1", 2020, 1, 7),
                 ("SLICE_OF_DAY", "SODZone1", 2020, 1, 8),
@@ -239,22 +239,22 @@ class TestHorizonEnergyTarget(unittest.TestCase):
                 ("SLICE_OF_DAY", "SODZone1", 2030, 1, 8),
             ]
         )
-        actual_p_zone_prd_mh = sorted(
+        actual_p_zone_prd_idx1_idx2 = sorted(
             [
-                (p, z, prd, mn, hr)
+                (p, z, prd, idx1, idx2)
                 for (
                     p,
                     z,
                     prd,
-                    mn,
-                    hr,
-                ) in instance.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+                    idx1,
+                    idx2,
+                ) in instance.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
             ]
         )
-        self.assertListEqual(expected_p_zone_prd_mh, actual_p_zone_prd_mh)
+        self.assertListEqual(expected_p_zone_prd_idx1_idx2, actual_p_zone_prd_idx1_idx2)
 
-        # Param: policy_month_hour_requirement
-        expected_mh_req = OrderedDict(
+        # Param: policy_idx1_idx2_requirement
+        expected_idx1_idx2_req = OrderedDict(
             sorted(
                 {
                     ("SLICE_OF_DAY", "SODZone1", 2020, 1, 7): 100,
@@ -264,23 +264,23 @@ class TestHorizonEnergyTarget(unittest.TestCase):
                 }.items()
             )
         )
-        actual_mh_req = OrderedDict(
+        actual_idx1_idx2_req = OrderedDict(
             sorted(
                 {
-                    (p, z, prd, mn, hr): instance.policy_month_hour_requirement[
-                        p, z, prd, mn, hr
+                    (p, z, prd, idx1, idx2): instance.policy_idx1_idx2_requirement[
+                        p, z, prd, idx1, idx2
                     ]
                     for (
                         p,
                         z,
                         prd,
-                        mn,
-                        hr,
-                    ) in instance.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+                        idx1,
+                        idx2,
+                    ) in instance.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
                 }.items()
             )
         )
-        self.assertDictEqual(expected_mh_req, actual_mh_req)
+        self.assertDictEqual(expected_idx1_idx2_req, actual_idx1_idx2_req)
 
 
 if __name__ == "__main__":

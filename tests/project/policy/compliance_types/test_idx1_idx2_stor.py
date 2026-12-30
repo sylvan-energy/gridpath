@@ -60,7 +60,7 @@ PREREQUISITE_MODULE_NAMES = [
     "project.operations.carbon_emissions",
 ]
 
-# Note that we are checking sod_exceedance inputs have been added by the
+# Note that we are checking idx1_idx2_stor inputs have been added by the
 # policy_contribution module, which loops over all required compliance types
 NAME_OF_MODULE_BEING_TESTED = "project.policy.policy_contribution"
 IMPORTED_PREREQ_MODULES = list()
@@ -80,7 +80,7 @@ except ImportError:
     print("ERROR! Couldn't import module " + NAME_OF_MODULE_BEING_TESTED + " to test.")
 
 
-class TestSodExceedance(unittest.TestCase):
+class TestSodStor(unittest.TestCase):
     """ """
 
     def test_add_model_components(self):
@@ -132,59 +132,39 @@ class TestSodExceedance(unittest.TestCase):
         )
         instance = m.create_instance(data)
 
-        # Set: PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE
-        expected_exceedance = sorted(
+        # Set: STOR_PROJECT_POLICY_ZONES
+        expected_stor_ppz = sorted(
             [
-                ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 7),
-                ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 8),
-                ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 7),
-                ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 8),
+                ("Battery", "SLICE_OF_DAY", "SODZone1"),
             ]
         )
-        actual_exceedance = sorted(
+        actual_stor_ppz = sorted(
             [
-                (prj, policy, zone, prd, mn, hr)
-                for (
-                    prj,
-                    policy,
-                    zone,
-                    prd,
-                    mn,
-                    hr,
-                ) in instance.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE
+                (prj, policy, zone)
+                for (prj, policy, zone) in instance.STOR_PROJECT_POLICY_ZONES
             ]
         )
-        self.assertListEqual(expected_exceedance, actual_exceedance)
+        self.assertListEqual(expected_stor_ppz, actual_stor_ppz)
 
-        # Param: exceedance_cap_fac
-        expected_cap_fac = OrderedDict(
+        # Param: policy_stor_round_trip_efficiency
+        expected_rte = OrderedDict(
             sorted(
                 {
-                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 7): 0.5,
-                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2020, 1, 8): 0.5,
-                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 7): 0.5,
-                    ("Wind", "SLICE_OF_DAY", "SODZone1", 2030, 1, 8): 0.5,
+                    ("Battery", "SLICE_OF_DAY", "SODZone1"): 0.7,
                 }.items()
             )
         )
-        actual_cap_fac = OrderedDict(
+        actual_rte = OrderedDict(
             sorted(
                 {
-                    (prj, policy, zone, prd, mn, hr): instance.exceedance_cap_fac[
-                        prj, policy, zone, prd, mn, hr
+                    (prj, policy, zone): instance.policy_stor_round_trip_efficiency[
+                        prj, policy, zone
                     ]
-                    for (
-                        prj,
-                        policy,
-                        zone,
-                        prd,
-                        mn,
-                        hr,
-                    ) in instance.PRJ_POLICY_ZONE_PRD_MONTH_HR_EXCEEDANCE
+                    for (prj, policy, zone) in instance.STOR_PROJECT_POLICY_ZONES
                 }.items()
             )
         )
-        self.assertDictEqual(expected_cap_fac, actual_cap_fac)
+        self.assertDictEqual(expected_rte, actual_rte)
 
 
 if __name__ == "__main__":

@@ -85,30 +85,32 @@ def add_model_components(
         rule=policy_target_total_tmp_contributions_rule,
     )
 
-    # Same one-pass grouping for the month-hour (slice-of-day) requirements.
-    def prjs_by_policy_zone_prd_month_hour_init(mod):
-        prjs_by_req = {idx: [] for idx in mod.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ}
-        for prj, policy, zone, prd, mn, hr in mod.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS:
-            prjs_by_req[policy, zone, prd, mn, hr].append(prj)
+    # Same one-pass grouping for the idx1-idx2 requirements.
+    def prjs_by_policy_zone_prd_idx1_idx2_init(mod):
+        prjs_by_req = {idx: [] for idx in mod.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ}
+        for prj, policy, zone, prd, idx1, idx2 in mod.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2:
+            prjs_by_req[policy, zone, prd, idx1, idx2].append(prj)
 
         return prjs_by_req
 
-    m.PRJS_BY_POLICY_ZONE_PRD_MONTH_HOUR = Set(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-        initialize=prjs_by_policy_zone_prd_month_hour_init,
+    m.PRJS_BY_POLICY_ZONE_PRD_IDX1_IDX2 = Set(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+        initialize=prjs_by_policy_zone_prd_idx1_idx2_init,
     )
 
-    def policy_target_total_month_hour_contributions_rule(
-        mod, policy, zone, prd, mn, hr
+    def policy_target_total_idx1_idx2_contributions_rule(
+        mod, policy, zone, prd, idx1, idx2
     ):
         return sum(
-            mod.Policy_Contribution_in_Month_Hour[prj, policy, zone, prd, mn, hr]
-            for prj in mod.PRJS_BY_POLICY_ZONE_PRD_MONTH_HOUR[policy, zone, prd, mn, hr]
+            mod.Policy_Contribution_in_Idx1_Idx2[prj, policy, zone, prd, idx1, idx2]
+            for prj in mod.PRJS_BY_POLICY_ZONE_PRD_IDX1_IDX2[
+                policy, zone, prd, idx1, idx2
+            ]
         )
 
-    m.Total_Project_Policy_Zone_Month_Hour_Contributions = Expression(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-        rule=policy_target_total_month_hour_contributions_rule,
+    m.Total_Project_Policy_Zone_Idx1_Idx2_Contributions = Expression(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+        rule=policy_target_total_idx1_idx2_contributions_rule,
     )
 
     record_dynamic_components(dynamic_components=d)

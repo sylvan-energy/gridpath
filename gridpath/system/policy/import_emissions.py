@@ -191,7 +191,7 @@ CARBON_TAX = ImportEmissionsPolicy(
 def validate_import_rows_in_max_policies(c, subscenarios, df, idx_cols, policy):
     """
     Error messages for import-emissions mapping rows of a policy zone with a
-    ``min`` horizon requirement or a month-hour requirement: the imported
+    ``min`` horizon requirement or an idx1-idx2 requirement: the imported
     power variables are bounded from below only, so import emissions can be
     counted exactly only where the policy pushes them down, i.e. toward a
     ``max`` requirement.
@@ -204,7 +204,7 @@ def validate_import_rows_in_max_policies(c, subscenarios, df, idx_cols, policy):
             AND COALESCE(policy_requirement_sense, 'min') = 'min'
             UNION
             SELECT DISTINCT policy_name, policy_zone
-            FROM inputs_system_policy_month_hour_requirements
+            FROM inputs_system_policy_idx1_idx2_requirements
             WHERE policy_requirement_scenario_id =
                 {subscenarios.POLICY_REQUIREMENT_SCENARIO_ID}
             """).fetchall())

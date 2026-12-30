@@ -157,10 +157,14 @@ class TestRECs(unittest.TestCase):
                     ("Coal", "Carbon", "CarbonZone1"): "f_output",
                     ("Gas_CT", "Carbon", "CarbonZone1"): "emissions",
                     ("Battery", "RPS", "RPSZone1"): "stor_losses",
-                    ("Wind", "SLICE_OF_DAY", "SODZone1"): "sod_exceedance",
-                    ("Gas_CCGT", "SLICE_OF_DAY", "SODZone1"): "sod_flat_block",
-                    ("Battery", "SLICE_OF_DAY", "SODZone1"): "sod_stor",
-                    ("Nuclear_Flexible", "SLICE_OF_DAY", "SODZone1"): "sod_flat_block",
+                    ("Wind", "SLICE_OF_DAY", "SODZone1"): "idx1_idx2_exceedance",
+                    ("Gas_CCGT", "SLICE_OF_DAY", "SODZone1"): "idx1_idx2_flat_block",
+                    ("Battery", "SLICE_OF_DAY", "SODZone1"): "idx1_idx2_stor",
+                    (
+                        "Nuclear_Flexible",
+                        "SLICE_OF_DAY",
+                        "SODZone1",
+                    ): "idx1_idx2_flat_block",
                 }.items()
             )
         )
@@ -174,14 +178,20 @@ class TestRECs(unittest.TestCase):
         )
         self.assertDictEqual(expected_compliance_type, actual_compliance_type)
 
-        # Set: PRJ_POLICY_ZONE_PRDS_MONTH_HOURS
-        # Every mapped project gets the month-hour requirement indices of its
+        # Set: PRJ_POLICY_ZONE_PRDS_IDX1_IDX2
+        # Every mapped project gets the idx1-idx2 requirement indices of its
         # policy-zone, but only for the periods in which it is operational:
         # Nuclear_Flexible has specified capacity in 2030 only, so its 2020
         # slices must be excluded (its Capacity_MW is undefined there).
-        month_hours_with_req = sorted(
-            (p, z, prd, mn, hr)
-            for (p, z, prd, mn, hr) in instance.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+        idx1_idx2_with_req = sorted(
+            (p, z, prd, idx1, idx2)
+            for (
+                p,
+                z,
+                prd,
+                idx1,
+                idx2,
+            ) in instance.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
         )
         self.assertListEqual(
             [
@@ -190,32 +200,32 @@ class TestRECs(unittest.TestCase):
                 ("SLICE_OF_DAY", "SODZone1", 2030, 1, 7),
                 ("SLICE_OF_DAY", "SODZone1", 2030, 1, 8),
             ],
-            month_hours_with_req,
+            idx1_idx2_with_req,
         )
-        expected_prj_month_hours = sorted(
+        expected_prj_idx1_idx2 = sorted(
             [
-                (prj, "SLICE_OF_DAY", "SODZone1", prd, 1, hr)
+                (prj, "SLICE_OF_DAY", "SODZone1", prd, 1, idx2)
                 for prj in ["Wind", "Gas_CCGT", "Battery"]
                 for prd in [2020, 2030]
-                for hr in [7, 8]
+                for idx2 in [7, 8]
             ]
             + [
-                ("Nuclear_Flexible", "SLICE_OF_DAY", "SODZone1", 2030, 1, hr)
-                for hr in [7, 8]
+                ("Nuclear_Flexible", "SLICE_OF_DAY", "SODZone1", 2030, 1, idx2)
+                for idx2 in [7, 8]
             ]
         )
-        actual_prj_month_hours = sorted(
-            (prj, policy, zone, prd, mn, hr)
+        actual_prj_idx1_idx2 = sorted(
+            (prj, policy, zone, prd, idx1, idx2)
             for (
                 prj,
                 policy,
                 zone,
                 prd,
-                mn,
-                hr,
-            ) in instance.PRJ_POLICY_ZONE_PRDS_MONTH_HOURS
+                idx1,
+                idx2,
+            ) in instance.PRJ_POLICY_ZONE_PRDS_IDX1_IDX2
         )
-        self.assertListEqual(expected_prj_month_hours, actual_prj_month_hours)
+        self.assertListEqual(expected_prj_idx1_idx2, actual_prj_idx1_idx2)
         self.assertIn(("Nuclear_Flexible", 2030), instance.PRJ_OPR_PRDS)
         self.assertNotIn(("Nuclear_Flexible", 2020), instance.PRJ_OPR_PRDS)
 

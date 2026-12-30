@@ -901,8 +901,8 @@ Generic Policy
 --------------
 
 GridPath can also impose user-defined policies. A policy is enforced in one or
-more policy zones over balancing-type horizons (or over period-month-hour
-slices of day). Each project or transmission line mapped to a policy zone
+more policy zones over balancing-type horizons (or over a user-defined
+two-level index, see :ref:`idx1-idx2-policy-section-ref`). Each project or transmission line mapped to a policy zone
 contributes to the policy through a *compliance type*, e.g. a linear function
 of its output and capacity (``f_output``), its carbon emissions
 (``emissions``), a flat horizon amount, or its transmission losses. The
@@ -940,6 +940,54 @@ only, this is available for ``max`` requirements. Carbon credits purchased by
 the mapped projects from the carbon credits zones mapped to the policy zone
 reduce the policy's contributions, as for the carbon cap. Each policy zone can
 allow violations of its requirements at a penalty per unit.
+
+.. _idx1-idx2-policy-section-ref:
+
+Requirements by User-Defined Index (idx1, idx2)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A policy can instead have requirements in MW by period and a generic two-level
+index, ``policy_idx1`` and ``policy_idx2``. Both are integer labels that the
+user defines: GridPath does not tie them to the calendar, the timepoints, or
+the operational dispatch. The two levels are not interchangeable:
+
+* ``policy_idx1`` is the outer group. Storage balances its charging and
+  discharging within each ``policy_idx1``.
+* ``policy_idx2`` is the slot within the ``policy_idx1`` group. The
+  requirement must be met in each (``policy_idx1``, ``policy_idx2``)
+  separately.
+
+For example, for a slice-of-day requirement, ``policy_idx1`` is the month (1
+to 12) and ``policy_idx2`` is the hour of the day (1 to 24); for a requirement
+with a single value per month, ``policy_idx1`` is the month and
+``policy_idx2`` is always 1.
+
+The requirements are in the ``inputs_system_policy_idx1_idx2_requirements``
+table (``idx1_idx2_requirements.csv`` in the policy requirement's CSV
+directory). A policy can have either horizon or (idx1, idx2) requirements, not
+both. Projects contribute to these requirements through the following
+compliance types:
+
+* ``idx1_idx2_flat_block``: the project's full capacity in every
+  (idx1, idx2).
+* ``idx1_idx2_exceedance``: the project's capacity times a capacity factor by
+  period, ``policy_idx1`` and ``policy_idx2``, from the
+  ``inputs_project_policy_exceedance_values`` table.
+* ``idx1_idx2_stor``: the storage project's discharge net of its charge, in a
+  hypothetical dispatch that is independent of the operational one. Discharge
+  and charge are each limited to the project's power capacity in every
+  (idx1, idx2). Over each ``policy_idx1``, the total discharge is limited to
+  the project's energy capacity times the round-trip efficiency, and the total
+  charge must be at least the total discharge divided by the round-trip
+  efficiency. The efficiency is the ``idx1_idx2_stor_rte`` column of the
+  ``inputs_project_policy_zones`` table. Each ``policy_idx2`` counts as one
+  hour in these sums. With a single ``policy_idx2`` per ``policy_idx1``,
+  storage has no other slot to charge in, so its net contribution cannot be
+  positive; use ``idx1_idx2_exceedance`` or ``idx1_idx2_flat_block`` to
+  count storage toward such requirements.
+
+The results are in the ``results_system_idx1_idx2_policy_requirements`` and
+``results_project_policy_idx1_idx2_contributions`` tables.
 
 .. _custom-modules-section-ref:
 

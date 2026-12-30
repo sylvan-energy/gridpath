@@ -36,7 +36,10 @@ from gridpath.common_functions import (
     none_dual_type_error_wrapper,
     update_results_df,
 )
-from gridpath.system.policy.generic_policy import POLICY_ZONE_PRD_DF, POLICY_MH_DF
+from gridpath.system.policy.generic_policy import (
+    POLICY_ZONE_PRD_DF,
+    POLICY_IDX1_IDX2_DF,
+)
 from gridpath.system.policy.generic_policy.generic_policy_requirements import MAX
 
 
@@ -142,21 +145,21 @@ def add_model_components(
         initialize=overage_expression_init,
     )
 
-    m.Policy_Month_Hour_Requirement_Shortage = Var(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ, within=NonNegativeReals, initialize=0
+    m.Policy_Idx1_Idx2_Requirement_Shortage = Var(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ, within=NonNegativeReals, initialize=0
     )
 
-    def month_hour_violation_expression_init(mod, policy, zone, period, mn, hr):
+    def idx1_idx2_violation_expression_init(mod, policy, zone, period, idx1, idx2):
         if mod.policy_zone_allow_violation[policy, zone]:
-            return mod.Policy_Month_Hour_Requirement_Shortage[
-                policy, zone, period, mn, hr
+            return mod.Policy_Idx1_Idx2_Requirement_Shortage[
+                policy, zone, period, idx1, idx2
             ]
         else:
             return 0
 
-    m.Policy_Month_Hour_Requirement_Shortage_Expression = Expression(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-        initialize=month_hour_violation_expression_init,
+    m.Policy_Idx1_Idx2_Requirement_Shortage_Expression = Expression(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+        initialize=idx1_idx2_violation_expression_init,
     )
 
     m.Total_Policy_Zone_Tmp_Contributions_from_All_Sources_Expression = Expression(
@@ -232,22 +235,22 @@ def add_model_components(
         m.POLICIES_ZONE_BLN_TYPE_HRZS_WITH_REQ, rule=meet_policy_target_constraint_rule
     )
 
-    def meet_policy_month_hour_target_constraint_rule(
-        mod, policy, zone, period, mn, hr
+    def meet_policy_idx1_idx2_target_constraint_rule(
+        mod, policy, zone, period, idx1, idx2
     ):
         return (
-            mod.Total_Project_Policy_Zone_Month_Hour_Contributions[
-                policy, zone, period, mn, hr
+            mod.Total_Project_Policy_Zone_Idx1_Idx2_Contributions[
+                policy, zone, period, idx1, idx2
             ]
-            + mod.Policy_Month_Hour_Requirement_Shortage_Expression[
-                policy, zone, period, mn, hr
+            + mod.Policy_Idx1_Idx2_Requirement_Shortage_Expression[
+                policy, zone, period, idx1, idx2
             ]
-            >= mod.Policy_Zone_Month_Hour_Requirement[policy, zone, period, mn, hr]
+            >= mod.Policy_Zone_Idx1_Idx2_Requirement[policy, zone, period, idx1, idx2]
         )
 
-    m.Policy_Month_Hour_Requirement_Constraint = Constraint(
-        m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ,
-        rule=meet_policy_month_hour_target_constraint_rule,
+    m.Policy_Idx1_Idx2_Requirement_Constraint = Constraint(
+        m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ,
+        rule=meet_policy_idx1_idx2_target_constraint_rule,
     )
 
 
@@ -274,8 +277,8 @@ def export_results(
     if m.POLICIES_ZONE_BLN_TYPE_HRZS_WITH_REQ:
         export_horizon_results(m, d)
 
-    if m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ:
-        export_month_hour_results(m, d)
+    if m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ:
+        export_idx1_idx2_results(m, d)
 
 
 def export_horizon_results(m, d):
@@ -365,55 +368,57 @@ def export_horizon_results(m, d):
     update_results_df(getattr(d, POLICY_ZONE_PRD_DF), results_df)
 
 
-def export_month_hour_results(m, d):
+def export_idx1_idx2_results(m, d):
     """
-    Shortage, dual, and marginal cost of the month-hour (slice-of-day)
-    requirements. The dual is per period, so the marginal cost per unit of
+    Shortage, dual, and marginal cost of the idx1-idx2 requirements.
+    The dual is per period, so the marginal cost per unit of
     requirement is the dual divided by the period objective coefficient
     (discount factor x number of years represented).
     """
-    constraint = m.Policy_Month_Hour_Requirement_Constraint
+    constraint = m.Policy_Idx1_Idx2_Requirement_Constraint
     results_columns = [
-        "policy_month_hour_requirement_shortage",
+        "policy_idx1_idx2_requirement_shortage",
         "dual",
-        "policy_month_hour_requirement_marginal_cost_per_unit",
+        "policy_idx1_idx2_requirement_marginal_cost_per_unit",
     ]
     data = [
         [
             p,
             z,
             prd,
-            mn,
-            hr,
+            idx1,
+            idx2,
             value(
-                m.Policy_Month_Hour_Requirement_Shortage_Expression[p, z, prd, mn, hr]
+                m.Policy_Idx1_Idx2_Requirement_Shortage_Expression[
+                    p, z, prd, idx1, idx2
+                ]
             ),
             (
-                duals_wrapper(m, constraint[p, z, prd, mn, hr])
-                if (p, z, prd, mn, hr) in constraint
+                duals_wrapper(m, constraint[p, z, prd, idx1, idx2])
+                if (p, z, prd, idx1, idx2) in constraint
                 else None
             ),
             (
                 none_dual_type_error_wrapper(
-                    duals_wrapper(m, constraint[p, z, prd, mn, hr]),
+                    duals_wrapper(m, constraint[p, z, prd, idx1, idx2]),
                     m.period_objective_coefficient[prd],
                 )
-                if (p, z, prd, mn, hr) in constraint
+                if (p, z, prd, idx1, idx2) in constraint
                 else None
             ),
         ]
-        for (p, z, prd, mn, hr) in m.POLICIES_ZONE_PRDS_MONTH_HOURS_WITH_REQ
+        for (p, z, prd, idx1, idx2) in m.POLICIES_ZONE_PRDS_IDX1_IDX2_WITH_REQ
     ]
     results_df = create_results_df(
         index_columns=[
             "policy_name",
             "policy_zone",
             "period",
-            "policy_month",
-            "policy_hour",
+            "policy_idx1",
+            "policy_idx2",
         ],
         results_columns=results_columns,
         data=data,
     )
 
-    update_results_df(getattr(d, POLICY_MH_DF), results_df)
+    update_results_df(getattr(d, POLICY_IDX1_IDX2_DF), results_df)
