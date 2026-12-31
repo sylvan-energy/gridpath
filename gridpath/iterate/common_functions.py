@@ -43,6 +43,32 @@ SCENARIO_BOOKKEEPING_COLUMNS = [
     "run_end_time",
 ]
 
+# The specified capacity type that takes as an input what the new-build
+# capacity type decides
+NEW_BUILD_TO_SPECIFIED_CAPACITY_TYPES = {
+    "gen_new_lin": "gen_spec",
+    "gen_new_bin": "gen_spec",
+    "stor_new_lin": "stor_spec",
+    "stor_new_bin": "stor_spec",
+    "energy_new_lin": "energy_spec",
+    "fuel_prod_new": "fuel_prod_spec",
+}
+
+# results_project_period columns that hold a project's capacity
+PROJECT_CAPACITY_RESULTS_COLUMNS = [
+    "capacity_mw",
+    "energy_mwh",
+    "hyb_gen_capacity_mw",
+    "hyb_stor_capacity_mw",
+    "stor_energy_capacity_mwh",
+    "fuel_prod_capacity_fuelunitperhour",
+    "fuel_rel_capacity_fuelunitperhour",
+    "fuel_stor_capacity_fuelunit",
+]
+
+# Capacities up to this size are solver noise, not a build
+UNBUILT_CAPACITY_TOLERANCE = 1e-6
+
 
 def get_scenario_row(conn, scenario_name):
     """
@@ -147,6 +173,114 @@ def create_subscenario(conn, subscenario_table, name, description):
     )
 
     return c.lastrowid
+
+
+def get_subscenario_tables(conn, column):
+    """
+    :param conn: the database connection object
+    :param column: str; a subscenario ID column of the scenarios table
+    :return: tuple of the subscenarios_* table and the list of the inputs_*
+        tables that hold the subscenario's data
+
+    The subscenarios_* table is the one the scenarios-table column
+    references; the inputs_* tables are the ones that have the column.
+    """
+    c = conn.cursor()
+    subscenario_table = next(
+        row[2]
+        for row in c.execute("PRAGMA foreign_key_list(scenarios);").fetchall()
+        if row[3] == column
+    )
+    input_tables = [
+        table
+        for (table,) in c.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name;"
+        ).fetchall()
+        if table.startswith("inputs_")
+        and column
+        in [row[1] for row in c.execute("PRAGMA table_info({});".format(table))]
+    ]
+
+    return subscenario_table, input_tables
+
+
+def replace_previous_subscenario(conn, column, new_subscenario_id):
+    """
+    :param conn: the database connection object
+    :param column: str; the subscenario ID column
+    :param new_subscenario_id: int; the subscenario a data link just created
+    :return: the ID the subscenario has now: that of the earlier subscenario
+        it replaced, or new_subscenario_id if there was none to replace
+
+    Give a subscenario that a data link just created the ID of the one an
+    earlier pass created under the same name, whose data are deleted.
+    Scenarios that use that ID then use the new data. Does not commit.
+
+    Raise an error if it is not clear what to replace: there are several
+    subscenarios of that name, or the one there is has another description,
+    i.e. was not created by the same pass (or was edited since).
+    """
+    c = conn.cursor()
+    subscenario_table, input_tables = get_subscenario_tables(conn=conn, column=column)
+    name, description = c.execute(
+        "SELECT name, description FROM {} WHERE {} = ?;".format(
+            subscenario_table, column
+        ),
+        (new_subscenario_id,),
+    ).fetchone()
+    # The earlier one's name may have been made file-name safe (see
+    # gridpath.iterate.input_csvs)
+    previous = c.execute(
+        "SELECT {column}, name, description FROM {table} "
+        "WHERE name IN (?, ?) AND {column} != ? ORDER BY {column};".format(
+            column=column, table=subscenario_table
+        ),
+        (name, get_csv_safe_name(name), new_subscenario_id),
+    ).fetchall()
+    if not previous:
+        return new_subscenario_id
+    if len(previous) > 1:
+        raise ValueError(
+            "Cannot tell which subscenario to replace: there are {} with the "
+            "name '{}' ({} {}). Delete the ones you do not need "
+            "(gridpath_load_csvs --delete), and their CSV files, or use "
+            "another --name.".format(
+                len(previous), name, column, ", ".join(str(row[0]) for row in previous)
+            )
+        )
+    previous_id, previous_name, previous_description = previous[0]
+    if previous_description != description:
+        raise ValueError(
+            "Not replacing {} {} ('{}'): its description is not the one this "
+            "pass gives, so it was created by something else or edited since. "
+            "Description: '{}'; expected: '{}'. Use another --name, or restore "
+            "the description.".format(
+                column, previous_id, previous_name, previous_description, description
+            )
+        )
+
+    # The earlier subscenario's row stays, since scenarios reference it, and
+    # the new data move to its ID
+    for table in input_tables:
+        c.execute("DELETE FROM {} WHERE {} = ?;".format(table, column), (previous_id,))
+        c.execute(
+            "UPDATE {table} SET {column} = ? WHERE {column} = ?;".format(
+                table=table, column=column
+            ),
+            (previous_id, new_subscenario_id),
+        )
+    c.execute(
+        "DELETE FROM {} WHERE {} = ?;".format(subscenario_table, column),
+        (new_subscenario_id,),
+    )
+    # The new ID was never used outside this transaction: hand it back, so
+    # that repeated passes leave no gaps in the IDs
+    c.execute(
+        "UPDATE sqlite_sequence SET seq = ? WHERE name = ? AND seq = ?;",
+        (new_subscenario_id - 1, subscenario_table, new_subscenario_id),
+    )
+
+    return previous_id
 
 
 def get_variant_scenario_name(base_scenario_name, run_name, cycle):
@@ -271,6 +405,62 @@ def delete_unused_run_subscenarios(
     conn.commit()
 
     return deleted
+
+
+def get_built_projects(conn, source_scenario_id, source_scenario_name):
+    """
+    :param conn: the database connection object
+    :param source_scenario_id: int
+    :param source_scenario_name: str; for the error message
+    :return: set of the projects with capacity in at least one period of the
+        source scenario's results
+
+    The links' *exclude_unbuilt* parameter leaves out the new-build projects
+    that are not in this set.
+    """
+    largest_capacities = conn.execute(
+        "SELECT project, {} FROM results_project_period "
+        "WHERE scenario_id = ? GROUP BY project;".format(
+            ", ".join(
+                "MAX(COALESCE({}, 0))".format(column)
+                for column in PROJECT_CAPACITY_RESULTS_COLUMNS
+            )
+        ),
+        (source_scenario_id,),
+    ).fetchall()
+    if not largest_capacities:
+        raise ValueError(
+            "No capacity results found in results_project_period for source "
+            "scenario '{}' (scenario_id {}). Was the run imported into the "
+            "database?".format(source_scenario_name, source_scenario_id)
+        )
+
+    return {
+        row[0]
+        for row in largest_capacities
+        if max(row[1:]) > UNBUILT_CAPACITY_TOLERANCE
+    }
+
+
+def round_capacities(values, params):
+    """
+    :param values: dictionary of {column: capacity or None}
+    :param params: a data link's params dictionary
+    :return: the dictionary with the capacities rounded to the optional
+        *capacity_decimals* parameter (as they are if not specified)
+    """
+    decimals = params.get("capacity_decimals")
+    if decimals is None:
+        return values
+    if isinstance(decimals, bool) or not isinstance(decimals, int) or decimals < 0:
+        raise ValueError(
+            "capacity_decimals must be a non-negative integer; got {}.".format(decimals)
+        )
+
+    return {
+        column: None if value is None else round(value, decimals)
+        for column, value in values.items()
+    }
 
 
 def get_period_map(params):

@@ -64,6 +64,12 @@ Optional parameters (the "params" dictionary in the config file):
 * *period_map*: dictionary mapping source periods to target periods, e.g.
   {"2030": 2032} or {"2030": [2031, 2032]}; source periods not in the map
   are passed to the same period in the target
+* *capacity_decimals*: integer; round the source's capacities to this many
+  decimals (default: no rounding)
+
+When a pass is repeated, the default base is the subscenario of the earlier
+pass; name the base to always start from the same rows. See
+:mod:`gridpath.iterate.data_links.project_specified_capacity`.
 """
 
 from gridpath.iterate.common_functions import (
@@ -74,6 +80,7 @@ from gridpath.iterate.common_functions import (
     get_run_subscenario_name,
     get_scenario_row,
     overlay_period_results,
+    round_capacities,
 )
 
 # The inputs_transmission_specified_capacity columns the results provide
@@ -219,7 +226,10 @@ def apply(
     new_rows = overlay_period_results(
         base_rows=base_rows,
         result_rows={
-            (row[0], row[1]): dict(zip(RESULT_COLUMNS, row[2:])) for row in results
+            (row[0], row[1]): round_capacities(
+                values=dict(zip(RESULT_COLUMNS, row[2:])), params=params
+            )
+            for row in results
         },
         period_map=get_period_map(params=params),
         carried_over_columns=CARRIED_OVER_COLUMNS,

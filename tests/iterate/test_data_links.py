@@ -20,6 +20,7 @@ import unittest
 from gridpath.iterate.data_links import (
     E2E_ARGUMENTS_KEY,
     SKIP_NEXT_RUN_KEY,
+    project_portfolio,
     project_specified_capacity,
     transmission_specified_capacity,
     unserved_energy_to_temporal_structure_csv,
@@ -281,6 +282,152 @@ class TestProjectSpecifiedCapacityLink(unittest.TestCase):
             ).fetchone()[0],
             subscenarios_before,
         )
+
+    def test_exclude_unbuilt(self):
+        # Solver noise is not a build; an existing (not new-build) project
+        # with no capacity is kept; a base row of an unbuilt one is not
+        for project, capacity_mw, capacity_type in [
+            ("Noise_new", 1e-9, "gen_new_lin"),
+            ("Retired", 0.0, "gen_spec"),
+        ]:
+            add_project_period_result(
+                self.conn,
+                self.source_id,
+                project,
+                2020,
+                capacity_mw,
+                capacity_type=capacity_type,
+            )
+        # Built in one of two periods: both are passed
+        add_project_period_result(
+            self.conn,
+            self.source_id,
+            "Gas_new",
+            2030,
+            0.0,
+            capacity_type="gen_new_lin",
+        )
+        self.conn.execute(
+            "INSERT INTO inputs_project_specified_capacity "
+            "(project_specified_capacity_scenario_id, project, period, "
+            "specified_capacity_mw) VALUES (1, 'Noise_new', 2040, 5);"
+        )
+        overrides = apply_link(
+            project_specified_capacity, self.conn, params={"exclude_unbuilt": True}
+        )
+        inputs = self.get_inputs(overrides["project_specified_capacity_scenario_id"])
+        self.assertEqual(
+            sorted(inputs),
+            [
+                ("Battery", 2020),
+                ("Gas", 2020),
+                ("Gas_new", 2020),
+                ("Gas_new", 2030),
+                ("LegacyHydro", 2020),
+                ("Retired", 2020),
+            ],
+        )
+
+    def test_capacity_decimals(self):
+        self.conn.execute(
+            "UPDATE results_project_period SET capacity_mw = 9.264391207058319, "
+            "stor_energy_capacity_mwh = 37.05756 WHERE project = 'Battery';"
+        )
+        overrides = apply_link(
+            project_specified_capacity, self.conn, params={"capacity_decimals": 3}
+        )
+        inputs = self.get_inputs(overrides["project_specified_capacity_scenario_id"])
+        self.assertEqual(inputs[("Battery", 2020)], (9.264, 37.058))
+        self.assertEqual(inputs[("Gas", 2020)], (10.0, None))
+        for bad_value in [-1, 1.5, "3", True]:
+            with self.assertRaisesRegex(ValueError, "capacity_decimals must be"):
+                apply_link(
+                    project_specified_capacity,
+                    self.conn,
+                    params={"capacity_decimals": bad_value},
+                )
+
+
+class TestProjectPortfolioLink(unittest.TestCase):
+    def setUp(self):
+        self.conn = build_schema_db()
+        self.source_id = add_scenario(
+            self.conn, "source", project_portfolio_scenario_id=1
+        )
+        add_scenario(self.conn, "target", project_portfolio_scenario_id=2)
+        self.conn.execute(
+            "INSERT INTO subscenarios_project_portfolios "
+            "(project_portfolio_scenario_id, name) VALUES (1, 'capex'), (2, 'pcm');"
+        )
+        self.conn.executemany(
+            "INSERT INTO inputs_project_portfolios "
+            "(project_portfolio_scenario_id, project, specified, new_build, "
+            "capacity_type) VALUES (?, ?, ?, ?, ?);",
+            [
+                (1, "Gas", 1, 0, "gen_spec"),
+                (1, "Gas_new", 0, 1, "gen_new_bin"),
+                (1, "Battery_new", None, None, "stor_new_lin"),
+                (1, "Wind_new", None, None, "gen_new_lin"),
+                (1, "Shift", None, None, "dr_new"),
+                (1, "Coal", None, None, "gen_ret_lin"),
+                (2, "Target_only", None, None, "gen_spec"),
+            ],
+        )
+        for project, capacity_mw, capacity_type in [
+            ("Gas", 0.0, "gen_spec"),
+            ("Gas_new", 30.0, "gen_new_bin"),
+            ("Battery_new", 5.0, "stor_new_lin"),
+            ("Wind_new", 0.0, "gen_new_lin"),
+        ]:
+            add_project_period_result(
+                self.conn,
+                self.source_id,
+                project,
+                2020,
+                capacity_mw,
+                capacity_type=capacity_type,
+            )
+
+    def tearDown(self):
+        self.conn.close()
+
+    def get_portfolio(self, params=None):
+        overrides = apply_link(project_portfolio, self.conn, params=params)
+        self.assertEqual(list(overrides), ["project_portfolio_scenario_id"])
+
+        return self.conn.execute(
+            "SELECT project, specified, new_build, capacity_type "
+            "FROM inputs_project_portfolios "
+            "WHERE project_portfolio_scenario_id = ? ORDER BY rowid;",
+            (overrides["project_portfolio_scenario_id"],),
+        ).fetchall()
+
+    def test_new_build_types_become_specified(self):
+        self.assertEqual(
+            self.get_portfolio(),
+            [
+                ("Gas", 1, 0, "gen_spec"),
+                ("Gas_new", 1, 0, "gen_spec"),
+                ("Battery_new", None, None, "stor_spec"),
+                ("Wind_new", None, None, "gen_spec"),
+                ("Shift", None, None, "dr_new"),
+                ("Coal", None, None, "gen_ret_lin"),
+            ],
+        )
+
+    def test_exclude_unbuilt(self):
+        self.assertEqual(
+            [row[0] for row in self.get_portfolio(params={"exclude_unbuilt": True})],
+            ["Gas", "Gas_new", "Battery_new", "Shift", "Coal"],
+        )
+
+    def test_no_portfolio_or_results_raises(self):
+        self.conn.execute("DELETE FROM results_project_period;")
+        with self.assertRaisesRegex(ValueError, "No capacity results"):
+            self.get_portfolio(params={"exclude_unbuilt": True})
+        self.conn.execute("DELETE FROM inputs_project_portfolios;")
+        with self.assertRaisesRegex(ValueError, "has no projects"):
+            self.get_portfolio()
 
 
 class TestTransmissionSpecifiedCapacityLink(unittest.TestCase):

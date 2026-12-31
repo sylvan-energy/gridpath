@@ -97,6 +97,12 @@ gridpath.iterate.common_functions.get_run_subscenario_name and use
 delete_unused_run_subscenarios). The orchestrator calls it when a config is
 re-run with --overwrite, so that re-runs do not pile up subscenarios.
 
+A link module whose result builds on a base subscenario (the target's, by
+default) should define *get_base_subscenario_id(conn,
+target_base_scenario_name, target_current_overrides, params)*, which returns
+its ID or None. *gridpath_pass_results --replace* uses it to refuse to
+replace the very subscenario a pass builds on.
+
 The same modules serve *gridpath_pass_results*
 (:mod:`gridpath.iterate.pass_results`), which applies links once between two
 existing scenarios without running anything. It calls apply() with the
