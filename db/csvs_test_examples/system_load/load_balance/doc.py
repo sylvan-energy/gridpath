@@ -4,42 +4,39 @@
 **Relevant tables:**
 
 +-------------------------------+----------------------------------------------+
-|:code:`scenarios` table column |:code:`load_zone_scenario_id`                 |
+|:code:`scenarios` table column |:code:`load_balance_scenario_id`              |
 +-------------------------------+----------------------------------------------+
 |:code:`scenario` table feature |N/A                                           |
 +-------------------------------+----------------------------------------------+
-|:code:`subscenario_` table     |:code:`subscenarios_geography_load_zones`     |
+|:code:`subscenario_` table     |:code:`subscenarios_geography_load_balance`   |
 +-------------------------------+----------------------------------------------+
-|:code:`input_` tables          |:code:`inputs_geography_load_zones`           |
+|:code:`input_` tables          |:code:`inputs_geography_load_balance`         |
 +-------------------------------+----------------------------------------------+
 
-The :code:`subscenarios_geography_load_zones` contains the IDs, names, and
-descriptions of the load zone scenarios to be available to the user. This
-table must be populated before data for the respective
-:code:`load_zone_scenario_id` can be imported into the input table.
+Register a set of load balance parameters in
+:code:`subscenarios_geography_load_balance`. In
+:code:`inputs_geography_load_balance`, provide one row per
+:code:`load_balance_scenario_id` and :code:`load_zone` with the following
+parameters:
 
-The user must decide the load zones will be, i.e. what is the unit at which
-load is met. There are some parameters associated with each load zone,
-e.g. unserved-energy and overgeneration penalties. The relevant database
-table is :code:`inputs_geography_load_zones` where the user must list the
-load zones along with whether unserved energy and overgeneration should be
-allowed in the load zone, and what the violation penalties would be. If a
-user wanted to create a different 'geography,' e.g. combine load zones, add
-a load zone, remove one, have a completely different set of load zones, etc.,
-they would need to create a new :code:`load_zone_scenario_id` and list the
-load zones. If a user wanted to keep the same load zones, but change the
-unserved energy or overgeneration penalties, they would also need to create
-a new :code:`load_zone_scenario_id`.
+* Overgeneration: :code:`allow_overgeneration` and
+  :code:`overgeneration_penalty_per_mw`.
+* Unserved energy: :code:`allow_unserved_energy`,
+  :code:`unserved_energy_penalty_per_mwh` and :code:`unserved_energy_limit_mwh`.
+* Unserved load: :code:`max_unserved_load_penalty_per_mw`,
+  :code:`max_unserved_load_limit_mw` and :code:`avg_unserved_load_penalty_per_mwa`.
+* Export penalty: :code:`export_penalty_cost_per_mwh`.
+* Statistics threshold: :code:`unserved_energy_stats_threshold_mw`.
 
-Separately, each generator to be included in a scenario must be assigned a
-load zone to whose load-balance constraint it can contribute
-(see :ref:`project-geography-section-ref`).
+Set both IDs in :code:`scenarios`. GridPath reads only rows for the selected
+:code:`load_balance_scenario_id` whose :code:`load_zone` belongs to the
+selected :code:`load_zone_scenario_id`. Provide a matching row for every
+selected zone. To compare penalties for the same zones, keep the
+:code:`load_zone_scenario_id` and select a different
+:code:`load_balance_scenario_id`.
 
-GridPath also includes other geographic layers, including those for
-operating reserves, reliability reserves, and policy requirements.
-
-A scenario's load zone geographic setup is selected via the
-:code:`load_zone_scenario_id` column of the :code:`scenarios` table.
-
-
+.. note:: GridPath v2025.9.0 split these tables. When migrating from
+   v2025.8.0, keep the zone list in :code:`inputs_geography_load_zones`
+   and move the per-zone parameters to :code:`inputs_geography_load_balance`
+   under a new :code:`load_balance_scenario_id`.
 """
