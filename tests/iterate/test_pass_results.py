@@ -25,6 +25,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from gridpath.iterate.input_csvs import (
     get_subscenario_csv_structure,
@@ -109,7 +110,7 @@ class TestArguments(unittest.TestCase):
                     parse_arguments(arguments)
 
 
-class TestPassResults(unittest.TestCase):
+class PassResultsFixture:
     """
     A solved capacity-expansion scenario ("capex": one existing and one
     candidate project, one candidate line) and a production cost scenario
@@ -181,6 +182,8 @@ class TestPassResults(unittest.TestCase):
             row[0] for row in self.conn.execute("SELECT scenario_name FROM scenarios;")
         )
 
+
+class TestPassResults(PassResultsFixture, unittest.TestCase):
     def test_subscenario_created_and_scenarios_left_alone(self):
         result, output = self.run_command(["--link", "project_specified_capacity"])
         self.assertEqual(
@@ -404,7 +407,7 @@ class TestPassResults(unittest.TestCase):
         self.assertIn("'pcm_conditions' was not created", output)
 
 
-class TestInputCsvs(TestPassResults):
+class CsvDirectoryFixture(PassResultsFixture):
     """
     The same scenarios, with a CSV directory to keep in sync: its
     csv_structure.csv has the two capacity subscenarios, and its scenarios
@@ -450,6 +453,13 @@ class TestInputCsvs(TestPassResults):
             for directory, _, filenames in os.walk(self.csv_location)
             for filename in filenames
         )
+
+
+class TestInputCsvs(CsvDirectoryFixture, TestPassResults):
+    """
+    The passes above also work with a CSV directory there, and these write
+    to it.
+    """
 
     def test_subscenario_csv_matches_the_database(self):
         result, output = self.run_command(
@@ -686,6 +696,228 @@ class TestInputCsvs(TestPassResults):
         for column in ["temporal_scenario_id", "no_such_scenario_id"]:
             with self.assertRaisesRegex(ValueError, "Cannot write input CSVs"):
                 get_subscenario_csv_structure(csv_structure, column)
+
+
+class TestRepeatedPass(CsvDirectoryFixture, unittest.TestCase):
+    """
+    --replace and --update_scenario: the same pass, repeated after the
+    source is re-solved, into a fixed set of scenarios.
+    """
+
+    LINK = [
+        "--link",
+        "project_specified_capacity",
+        "--params",
+        '{"base_project_specified_capacity_scenario_id": 1, "exclude_unbuilt": true}',
+    ]
+    COLUMN = "project_specified_capacity_scenario_id"
+
+    def setUp(self):
+        super().setUp()
+        self.other_id = add_scenario(self.conn, "other", temporal_scenario_id=1)
+        self.conn.commit()
+
+    def resolve_source(self, capacity_mw):
+        self.conn.execute(
+            "UPDATE results_project_period SET capacity_mw = ? "
+            "WHERE project = 'Gas_new';",
+            (capacity_mw,),
+        )
+        self.conn.commit()
+
+    def get_subscenario_ids(self):
+        return [
+            row[0]
+            for row in self.conn.execute(
+                "SELECT project_specified_capacity_scenario_id "
+                "FROM subscenarios_project_specified_capacity ORDER BY 1;"
+            )
+        ]
+
+    def get_capacity_ids_by_scenario(self):
+        return dict(
+            self.conn.execute(
+                "SELECT scenario_name, project_specified_capacity_scenario_id "
+                "FROM scenarios;"
+            ).fetchall()
+        )
+
+    def read_all_files(self):
+        contents = {}
+        for path in self.list_csv_files():
+            with open(os.path.join(self.csv_location, path), "rb") as f:
+                contents[path] = f.read()
+        return contents
+
+    def test_same_command_first_and_every_time_after(self):
+        command = (
+            self.LINK
+            + ["--replace", "--update_scenario", "pcm", "other"]
+            + self.csv_arguments
+        )
+        first, output = self.run_command(command)
+        self.assertEqual(first["column_overrides"], {self.COLUMN: 2})
+        self.assertEqual(first["replaced"], [])
+        self.assertEqual(
+            first["updated_scenarios"],
+            {"pcm": {self.COLUMN: (1, 2)}, "other": {self.COLUMN: (None, 2)}},
+        )
+        self.assertIn("{} 1 -> 2".format(self.COLUMN), output)
+        self.assertEqual(
+            self.get_capacity_ids_by_scenario(), {"capex": None, "pcm": 2, "other": 2}
+        )
+        files = self.read_all_files()
+
+        # Nothing changed in the source: nothing changes in the CSVs
+        self.run_command(command)
+        self.assertEqual(self.read_all_files(), files)
+
+        # A different build, passed under the same ID
+        self.resolve_source(44.0)
+        self.conn.execute(
+            "INSERT INTO results_scenario (scenario_id, weather_iteration, "
+            "hydro_iteration, availability_iteration, subproblem_id, stage_id) "
+            "VALUES (?, 0, 0, 0, 1, 1);",
+            (self.other_id,),
+        )
+        self.conn.commit()
+        third, output = self.run_command(command)
+        self.assertEqual(third["column_overrides"], {self.COLUMN: 2})
+        self.assertEqual(third["replaced"], [self.COLUMN])
+        self.assertEqual(third["updated_scenarios"], {"pcm": {}, "other": {}})
+        self.assertEqual(self.get_subscenario_ids(), [1, 2])
+        self.assertEqual(
+            self.get_project_inputs(2), [("Gas", 2020, 10.0), ("Gas_new", 2020, 44.0)]
+        )
+        # Only the scenario with results needs a re-run
+        self.assertEqual(third["outdated_scenarios"], ["other"])
+        self.assertIn("re-run them: other", output)
+
+        # The only file that changed is the subscenario's CSV
+        new_files = self.read_all_files()
+        self.assertEqual(list(new_files), list(files))
+        self.assertEqual(
+            [os.path.basename(f) for f in files if files[f] != new_files[f]],
+            ["2_pass_from_capex.csv"],
+        )
+
+        # A project no longer built is gone, rather than surviving from the
+        # earlier pass
+        self.resolve_source(0.0)
+        self.run_command(command)
+        self.assertEqual(self.get_project_inputs(2), [("Gas", 2020, 10.0)])
+
+        # The next new subscenario continues the IDs without a gap
+        result, _ = self.run_command(self.LINK + ["--name", "another"])
+        self.assertEqual(result["column_overrides"], {self.COLUMN: 3})
+
+    def test_replace_refuses_to_build_on_what_it_replaces(self):
+        command = [
+            "--link",
+            "project_specified_capacity",
+            "--replace",
+            "--update_scenario",
+            "pcm",
+        ]
+        self.run_command(command)
+        self.resolve_source(44.0)
+        with self.assertRaisesRegex(
+            ValueError, '"base_project_specified_capacity_scenario_id"'
+        ):
+            self.run_command(command)
+        self.assertEqual(self.get_subscenario_ids(), [1, 2])
+        self.assertIn(("Gas_new", 2020, 30.0), self.get_project_inputs(2))
+
+    def test_replace_needs_one_subscenario_of_its_own_to_replace(self):
+        self.run_command(self.LINK)
+        self.run_command(self.LINK)
+        with self.assertRaisesRegex(ValueError, "there are 2 with the name"):
+            self.run_command(self.LINK + ["--replace"])
+        self.assertEqual(self.get_subscenario_ids(), [1, 2, 3])
+
+        # One of that name that the pass did not create
+        self.conn.execute(
+            "UPDATE subscenarios_project_specified_capacity "
+            "SET name = 'mine_from_capex', description = 'By hand.' "
+            "WHERE project_specified_capacity_scenario_id = 2;"
+        )
+        self.conn.commit()
+        with self.assertRaisesRegex(ValueError, "its description is not"):
+            self.run_command(self.LINK + ["--replace", "--name", "mine"])
+
+        with self.assertRaisesRegex(ValueError, "applied more than once"):
+            self.run_command(self.LINK + self.LINK + ["--replace"])
+
+    def test_failed_replace_restores_files_and_database(self):
+        command = (
+            self.LINK + ["--replace", "--update_scenario", "pcm"] + self.csv_arguments
+        )
+        self.run_command(command)
+        files = self.read_all_files()
+        self.resolve_source(44.0)
+
+        # Fail at the last step, when the subscenario CSV is already rewritten
+        with mock.patch(
+            "gridpath.iterate.pass_results.update_scenarios_in_scenarios_csv",
+            side_effect=OSError("disk full"),
+        ):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.run_command(command)
+        self.assertEqual(self.read_all_files(), files)
+        self.assertIn(("Gas_new", 2020, 30.0), self.get_project_inputs(2))
+
+    def test_update_scenarios_in_scenarios_csv(self):
+        # No final newline, and no row for the transmission column: a row is
+        # added, no other cell changes, and still no final newline
+        with open(self.scenarios_csv, "w", newline="") as f:
+            f.write(
+                "optional_feature_or_subscenarios,pcm,other,untouched\n"
+                "temporal_scenario_id,1,1,5\n"
+                "project_specified_capacity_scenario_id,1,,6"
+            )
+        self.run_command(
+            self.LINK
+            + ["--link", "transmission_specified_capacity"]
+            + ["--update_scenario", "other"]
+            + self.csv_arguments
+        )
+        self.assertEqual(
+            self.read_scenarios_csv(),
+            "optional_feature_or_subscenarios,pcm,other,untouched\n"
+            "temporal_scenario_id,1,1,5\n"
+            "project_specified_capacity_scenario_id,1,2,6\n"
+            "transmission_specified_capacity_scenario_id,,1,",
+        )
+
+    def test_bad_update_scenarios(self):
+        for arguments, message in [
+            (["no_such"], "'no_such' to update not found"),
+            (["capex"], "both the --from_scenario"),
+            (["other", "--new_scenario", "other", "--overwrite"], "the --new_scenario"),
+        ]:
+            with self.assertRaisesRegex(ValueError, message):
+                self.run_command(self.LINK + ["--update_scenario"] + arguments)
+        add_scenario(self.conn, "not_in_csv")
+        self.conn.commit()
+        with self.assertRaisesRegex(ValueError, "does not have .* not_in_csv"):
+            self.run_command(
+                self.LINK + ["--update_scenario", "not_in_csv"] + self.csv_arguments
+            )
+        self.assertEqual(self.get_subscenario_ids(), [1])
+
+    def test_new_scenario_refused_if_target_edited_in_the_csv(self):
+        contents = self.read_scenarios_csv()
+        with open(self.scenarios_csv, "w", newline="") as f:
+            f.write(
+                contents.replace("temporal_scenario_id,1", "temporal_scenario_id,3")
+            )
+        with self.assertRaisesRegex(
+            ValueError, "temporal_scenario_id is 3 in the CSV and 1 in the database"
+        ):
+            self.run_command(
+                self.LINK + ["--new_scenario", "pcm_2"] + self.csv_arguments
+            )
+        self.assertEqual(self.get_subscenario_ids(), [1])
 
 
 if __name__ == "__main__":

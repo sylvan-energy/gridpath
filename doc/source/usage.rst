@@ -204,6 +204,27 @@ from). Each new subscenario is then also written as a CSV file where
 :code:`--new_scenario` is added as a column to the scenarios CSV
 (:code:`--scenarios_csv`; by default :code:`scenarios.csv` in the CSV
 directory), so that a database rebuilt from the CSVs has the same inputs and
-scenario. See
+scenario.
+
+To repeat a pass after each new solve of the source, into a fixed set of
+scenarios, use :code:`--update_scenario` and :code:`--replace`::
+
+    gridpath_pass_results --database /PATH/TO/DATABASE --csv_location /PATH/TO/CSVS \
+        --from_scenario CAPEX_SCENARIO --to_scenario PRODUCTION_COST_2030 \
+        --link project_portfolio --params '{"exclude_unbuilt": true}' \
+        --link project_specified_capacity \
+        --params '{"base_project_specified_capacity_scenario_id": 1, "exclude_unbuilt": true}' \
+        --replace \
+        --update_scenario PRODUCTION_COST_2030 PRODUCTION_COST_2031 PRODUCTION_COST_2032
+
+:code:`--update_scenario` points the existing scenarios given at the new
+subscenarios, in the database and in the scenarios CSV. :code:`--replace`
+puts the results in the subscenarios the previous pass of the same
+:code:`--name` and source created, keeping their IDs, or creates them the
+first time. The :code:`project_portfolio` link gives the receiving scenarios
+the source's portfolio with the new-build projects as specified projects;
+:code:`exclude_unbuilt` leaves out the ones that were not built. Name the
+base subscenario when repeating a pass, as the default is the subscenario
+the receiving scenario uses, i.e. that of the previous pass. See
 :code:`gridpath.iterate.pass_results` and
 :code:`gridpath_pass_results --help`.

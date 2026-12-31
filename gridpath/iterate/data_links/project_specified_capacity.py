@@ -72,16 +72,36 @@ Optional parameters (the "params" dictionary in the config file):
   period there: with {"2030": 2020}, the target's 2020 gets the source's
   2030 capacities and the source's own 2020 capacities are not passed. Two
   mapped source periods may not share a target period.
+* *exclude_unbuilt*: boolean; if true, leave out the projects that are
+  new-build projects in the source and that it built no capacity of in any
+  period, rather than passing them as 0-MW projects (default: false). Their
+  base rows, if any, are left out too. The target's portfolio must then not
+  list them: the *project_portfolio* link, with the same parameter, writes
+  such a portfolio.
+* *capacity_decimals*: integer; round the source's capacities to this many
+  decimals (default: no rounding), so that input CSVs are readable and do
+  not change with solver noise
+
+The base when a pass is repeated: once the target uses a subscenario this
+link created, that subscenario is the default base of the next pass, and
+whatever the source does not replace survives from the earlier pass -- e.g.
+the capacities in a period the source no longer models, or the projects it
+no longer has. To always start from the same rows, name the base::
+
+    {"base_project_specified_capacity_scenario_id": 1}
 """
 
 from gridpath.iterate.common_functions import (
+    NEW_BUILD_TO_SPECIFIED_CAPACITY_TYPES,
     create_subscenario,
     delete_unused_run_subscenarios,
+    get_built_projects,
     get_period_map,
     get_run_description,
     get_run_subscenario_name,
     get_scenario_row,
     overlay_period_results,
+    round_capacities,
 )
 
 # Mapping of results_project_period columns to their
@@ -196,7 +216,7 @@ def apply(
 
     results = c.execute(
         """
-        SELECT project, period, {}
+        SELECT project, period, MAX(capacity_type), {}
         FROM results_project_period
         WHERE scenario_id = ?
         {}
@@ -217,6 +237,22 @@ def apply(
             "database?".format(source_scenario_name, source_scenario_id)
         )
 
+    # New-build projects with no capacity to leave out, with their base rows
+    unbuilt_projects = set()
+    if params.get("exclude_unbuilt", False):
+        built_projects = get_built_projects(
+            conn=conn,
+            source_scenario_id=source_scenario_id,
+            source_scenario_name=source_scenario_name,
+        )
+        unbuilt_projects = {
+            row[0]
+            for row in results
+            if row[2] in NEW_BUILD_TO_SPECIFIED_CAPACITY_TYPES
+            and row[0] not in built_projects
+        }
+        results = [row for row in results if row[0] not in unbuilt_projects]
+
     result_columns = [inp for (res, inp) in RESULTS_TO_INPUTS_COLUMNS]
     input_columns = result_columns + CARRIED_OVER_COLUMNS
 
@@ -232,12 +268,16 @@ def apply(
             """.format(", ".join(input_columns)),
             (base_subscenario_id,),
         ).fetchall():
-            base_rows[(row[0], row[1])] = dict(zip(input_columns, row[2:]))
+            if row[0] not in unbuilt_projects:
+                base_rows[(row[0], row[1])] = dict(zip(input_columns, row[2:]))
 
     new_rows = overlay_period_results(
         base_rows=base_rows,
         result_rows={
-            (row[0], row[1]): dict(zip(result_columns, row[2:])) for row in results
+            (row[0], row[1]): round_capacities(
+                values=dict(zip(result_columns, row[3:])), params=params
+            )
+            for row in results
         },
         period_map=get_period_map(params=params),
         carried_over_columns=CARRIED_OVER_COLUMNS,
@@ -275,8 +315,17 @@ def apply(
         print(
             "......created project_specified_capacity_scenario_id {} with "
             "{} project-period rows, with capacities for {} project-periods "
-            "from scenario '{}'".format(
-                new_subscenario_id, len(new_rows), len(results), source_scenario_name
+            "from scenario '{}'{}".format(
+                new_subscenario_id,
+                len(new_rows),
+                len(results),
+                source_scenario_name,
+                (
+                    ", leaving out {} new-build projects with no "
+                    "capacity".format(len(unbuilt_projects))
+                    if unbuilt_projects
+                    else ""
+                ),
             )
         )
 

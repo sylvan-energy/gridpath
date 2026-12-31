@@ -113,6 +113,8 @@ gridpath.iterate.data_links
 ===========================
 .. automodule:: gridpath.iterate.data_links
 
+.. automodule:: gridpath.iterate.data_links.project_portfolio
+
 .. automodule:: gridpath.iterate.data_links.project_specified_capacity
 
 .. automodule:: gridpath.iterate.data_links.transmission_specified_capacity

@@ -40,9 +40,10 @@ Arguments:
 * *--from_scenario*: the source scenario; its results must be in the
   database. It is not modified.
 * *--to_scenario*: the scenario that is to receive the results. It is not
-  modified either: links that build on the target's inputs (e.g. the
-  capacity links, which lay the source's capacities over the target's
-  specified-capacity rows) read them from it.
+  modified either (unless it is also an --update_scenario): links that
+  build on the target's inputs (e.g. the capacity links, which lay the
+  source's capacities over the target's specified-capacity rows) read them
+  from it.
 * *--link*: the data link to apply -- the name of a module in
   :mod:`gridpath.iterate.data_links`; *gridpath_iterate --list_options*
   shows the menu. Repeat the argument to apply several links; they are
@@ -59,6 +60,17 @@ Arguments:
   columns and subscenario IDs for you to use in a scenario of your own.
   With *--overwrite*, an existing scenario of that name is deleted first,
   with its results.
+* *--update_scenario*: one or more existing scenarios to point at what the
+  links created, e.g. the production cost scenarios of every study year.
+  They all get the same subscenarios, which build on --to_scenario's inputs
+  (not on each scenario's own). Nothing else about them changes, and their
+  results are kept: the command lists the ones whose results are now out of
+  date.
+* *--replace*: put what the links create in place of what an earlier pass
+  with the same --name and --from_scenario created, under the same
+  subscenario IDs, rather than under new ones. Scenarios that use those IDs
+  need no change. If there is no earlier pass, new subscenarios are created
+  as usual, so the same command works the first time and every time after.
 
 Some links do not change the target's inputs but how it is to be run: the
 *unserved_energy_to_temporal_structure_csv* link writes a temporal-structure
@@ -76,7 +88,33 @@ the file name (<subscenario ID>_<subscenario name>.csv) from which
 rebuilt from the CSVs then has the same inputs, IDs, and scenario. See
 :mod:`gridpath.iterate.input_csvs`.
 
+With *--replace*, the subscenario's CSV files are rewritten, and with
+*--update_scenario*, the scenarios' cells in the scenarios CSV are changed.
+If --to_scenario is in the scenarios CSV with other values than in the
+database, --new_scenario is refused, as the new column would silently carry
+the old values: re-load the scenario first.
+
 Nothing is written, to the database or the CSVs, if any of the links fails.
+
+**Repeating a pass.** When a capacity-expansion scenario is re-solved from
+time to time and its build dispatched in a fixed set of production cost
+scenarios, one command, repeated as it is after each solve, brings them all
+up to date:
+
+>>> gridpath_pass_results --database PATH/TO/DB --csv_location PATH/TO/CSVS
+... --from_scenario capex_solved --to_scenario production_cost_2030
+... --link project_portfolio --params '{"exclude_unbuilt": true}'
+... --link project_specified_capacity
+... --params '{"base_project_specified_capacity_scenario_id": 1,
+... "exclude_unbuilt": true, "capacity_decimals": 3}'
+... --replace
+... --update_scenario production_cost_2030 production_cost_2031
+
+Name the base subscenario, as here, when you repeat a pass. By default the
+capacity links build on the subscenario --to_scenario uses, which after the
+first pass is the one the pass created: capacities of the earlier build
+would survive wherever the new one does not replace them. *--replace*
+therefore refuses to build on the subscenario it is about to replace.
 """
 
 from argparse import Action, ArgumentParser
@@ -85,19 +123,26 @@ import os
 import sys
 
 from db.common_functions import connect_to_database
+from db.utilities.scenario import update_scenario_multiple_columns
 from gridpath.common_functions import get_version_parser
 from gridpath.iterate.common_functions import (
     create_scenario_variant,
     get_scenario_row,
     load_plugin_modules,
+    replace_previous_subscenario,
 )
 from gridpath.iterate.data_links import E2E_ARGUMENTS_KEY, SKIP_NEXT_RUN_KEY
 from gridpath.iterate.input_csvs import (
     SCENARIOS_CSV_FILENAME,
     add_scenario_to_scenarios_csv,
+    check_scenario_matches_scenarios_csv,
     check_scenarios_csv,
+    check_scenarios_in_scenarios_csv,
     get_scenarios_csv_path,
+    get_subscenario_csv_files,
+    get_subscenario_csv_structure,
     read_csv_structure,
+    update_scenarios_in_scenarios_csv,
     write_subscenario_csv,
 )
 
@@ -177,8 +222,27 @@ def parse_arguments(args):
     parser.add_argument(
         "--new_scenario",
         help="Create a scenario with this name: a copy of --to_scenario "
-        "that uses the inputs the links created. If not specified, the new "
-        "subscenario IDs are only printed.",
+        "that uses the inputs the links created. If neither this nor "
+        "--update_scenario is specified, the new subscenario IDs are only "
+        "printed.",
+    )
+    parser.add_argument(
+        "--update_scenario",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="SCENARIO",
+        help="Existing scenario(s) to change to use the inputs the links "
+        "created, which all of them share. Their results are kept, but are "
+        "out of date.",
+    )
+    parser.add_argument(
+        "--replace",
+        default=False,
+        action="store_true",
+        help="Replace the subscenarios an earlier pass with the same --name "
+        "and --from_scenario created, keeping their IDs, instead of "
+        "creating new ones. Creates them if there are none yet.",
     )
     parser.add_argument(
         "--csv_location",
@@ -189,8 +253,10 @@ def parse_arguments(args):
     )
     parser.add_argument(
         "--scenarios_csv",
-        help="The scenarios CSV to add the --new_scenario to. Defaults to "
-        "{} in --csv_location.".format(SCENARIOS_CSV_FILENAME),
+        help="The scenarios CSV to add the --new_scenario to, and with the "
+        "--update_scenario scenarios. Defaults to {} in --csv_location.".format(
+            SCENARIOS_CSV_FILENAME
+        ),
     )
     parser.add_argument(
         "--overwrite",
@@ -263,6 +329,8 @@ def pass_results(
     quiet=False,
     csv_location=None,
     scenarios_csv=None,
+    update_scenarios=(),
+    replace=False,
 ):
     """
     :param conn: the database connection object
@@ -279,15 +347,25 @@ def pass_results(
         write the new subscenarios (and the new scenario)
     :param scenarios_csv: str or None; the scenarios CSV to add the new
         scenario to; None for scenarios.csv in csv_location
+    :param update_scenarios: list of str; existing scenarios to change to
+        use what the links created
+    :param replace: boolean; replace the subscenarios an earlier pass of
+        this name from this source created, keeping their IDs
     :return: dictionary with keys "column_overrides" ({scenarios-table
         column: new subscenario ID}), "e2e_arguments" (list of extra
         gridpath_run_e2e arguments for running the target), "skip" (True if
         a link found there is nothing for the target to run),
-        "new_scenario_id" (None if no scenario was created), and "csv_files"
-        (list of the paths of the CSV directory files written or changed)
+        "new_scenario_id" (None if no scenario was created), "csv_files"
+        (list of the paths of the CSV directory files written or changed),
+        "replaced" (list of the columns whose subscenario replaced an
+        earlier one), "updated_scenarios" ({scenario: {column: (old ID, new
+        ID)}}, the changes only), and "outdated_scenarios" (list of the
+        scenarios with results from before their inputs were changed or
+        replaced here)
 
     Apply the links, in order, from the source to the target scenario, and
-    optionally create a copy of the target that uses the result. Nothing is
+    optionally create a copy of the target that uses the result and point
+    existing scenarios at it. Nothing is
     committed, and no file is left in the CSV directory, unless every link
     succeeds and every new subscenario's CSV is written.
     """
@@ -313,6 +391,35 @@ def pass_results(
             "delete it (and its results) and re-create it.".format(new_scenario)
         )
 
+    # In the order given, each once
+    update_scenarios = list(dict.fromkeys(update_scenarios))
+    for scenario_name in update_scenarios:
+        if scenario_name in (from_scenario, new_scenario):
+            raise ValueError(
+                "Scenario '{}' cannot be both the {} and an "
+                "--update_scenario.".format(
+                    scenario_name,
+                    (
+                        "--from_scenario"
+                        if scenario_name == from_scenario
+                        else "--new_scenario"
+                    ),
+                )
+            )
+        if get_scenario_row(conn=conn, scenario_name=scenario_name) is None:
+            raise ValueError(
+                "Scenario '{}' to update not found in the database.".format(
+                    scenario_name
+                )
+            )
+    link_types = [link["type"] for link in links]
+    if replace and len(set(link_types)) < len(link_types):
+        raise ValueError(
+            "--replace cannot tell apart the subscenarios of a --link that is "
+            "applied more than once. Use a separate call, with its own "
+            "--name, for each."
+        )
+
     csv_structure = None
     scenarios_csv = get_scenarios_csv_path(
         csv_location=csv_location, scenarios_csv=scenarios_csv
@@ -325,9 +432,16 @@ def pass_results(
                 scenario_name=new_scenario,
                 overwrite=overwrite,
             )
+            check_scenario_matches_scenarios_csv(
+                conn=conn, scenarios_csv=scenarios_csv, scenario_name=to_scenario
+            )
+        if update_scenarios:
+            check_scenarios_in_scenarios_csv(
+                scenarios_csv=scenarios_csv, scenario_names=update_scenarios
+            )
 
     modules = load_plugin_modules(
-        plugin_types=[link["type"] for link in links],
+        plugin_types=link_types,
         package=DATA_LINKS_PACKAGE,
         required_function="apply",
     )
@@ -336,8 +450,13 @@ def pass_results(
     e2e_arguments = []
     skip = False
     csv_files = []
+    # What the files that are rewritten had in them, to restore on failure
+    previous_contents = {}
+    replaced = []
+    updated_scenarios = {}
     try:
         for link in links:
+            overrides_before = dict(column_overrides)
             if not quiet:
                 print(
                     "Applying data link '{}' from scenario '{}' to scenario "
@@ -358,10 +477,42 @@ def pass_results(
             )
             skip = bool(returned.pop(SKIP_NEXT_RUN_KEY, False)) or skip
             e2e_arguments += returned.pop(E2E_ARGUMENTS_KEY, None) or []
+            if replace:
+                returned = replace_previous_subscenarios(
+                    conn=conn,
+                    module=modules[link["type"]],
+                    created=returned,
+                    to_scenario=to_scenario,
+                    overrides_before=overrides_before,
+                    params=link["params"],
+                    replaced=replaced,
+                    quiet=quiet,
+                )
             column_overrides.update(returned)
+
+        if not skip:
+            updated_scenarios = update_scenarios_in_database(
+                conn=conn,
+                scenario_names=update_scenarios,
+                column_overrides=column_overrides,
+            )
+        outdated_scenarios = get_outdated_scenarios(
+            conn=conn,
+            updated_scenarios=updated_scenarios,
+            replaced={column: column_overrides[column] for column in replaced},
+        )
 
         if csv_structure is not None:
             for column, subscenario_id in column_overrides.items():
+                if column in replaced:
+                    for path in get_subscenario_csv_files(
+                        csv_location=csv_location,
+                        structure=get_subscenario_csv_structure(
+                            csv_structure=csv_structure, subscenario_column=column
+                        ),
+                        subscenario_id=subscenario_id,
+                    ):
+                        previous_contents[path] = read_bytes(path)
                 written = write_subscenario_csv(
                     conn=conn,
                     csv_location=csv_location,
@@ -369,15 +520,30 @@ def pass_results(
                     column=column,
                     subscenario_id=subscenario_id,
                     written=csv_files,
+                    replace=column in replaced,
                 )
                 if not quiet:
                     print("...wrote {}".format(written[0]))
+            if update_scenarios and column_overrides and not skip:
+                previous_contents[scenarios_csv] = read_bytes(scenarios_csv)
+                csv_files.append(scenarios_csv)
+                update_scenarios_in_scenarios_csv(
+                    scenarios_csv=scenarios_csv,
+                    scenario_names=update_scenarios,
+                    column_values=column_overrides,
+                )
+                if not quiet:
+                    print("...updated {}".format(scenarios_csv))
+        conn.commit()
     except Exception:
         conn.rollback()
         for csv_file in csv_files:
-            os.remove(csv_file)
+            if csv_file not in previous_contents and os.path.exists(csv_file):
+                os.remove(csv_file)
+        for path, contents in previous_contents.items():
+            with open(path, "wb") as f:
+                f.write(contents)
         raise
-    conn.commit()
 
     new_scenario_id = None
     if new_scenario is not None and not skip:
@@ -396,9 +562,13 @@ def pass_results(
         )
         if csv_structure is not None:
             add_scenario_to_scenarios_csv(
-                conn=conn, scenarios_csv=scenarios_csv, scenario_name=new_scenario
+                conn=conn,
+                scenarios_csv=scenarios_csv,
+                scenario_name=new_scenario,
+                required_columns=column_overrides,
             )
-            csv_files.append(scenarios_csv)
+            if scenarios_csv not in csv_files:
+                csv_files.append(scenarios_csv)
             if not quiet:
                 print(
                     "...added scenario '{}' to {}".format(new_scenario, scenarios_csv)
@@ -410,26 +580,171 @@ def pass_results(
         "skip": skip,
         "new_scenario_id": new_scenario_id,
         "csv_files": csv_files,
+        "replaced": replaced,
+        "updated_scenarios": updated_scenarios,
+        "outdated_scenarios": outdated_scenarios,
     }
 
 
-def print_summary(result, to_scenario, new_scenario):
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def replace_previous_subscenarios(
+    conn, module, created, to_scenario, overrides_before, params, replaced, quiet
+):
+    """
+    :param conn: the database connection object
+    :param module: the data link's module
+    :param created: dictionary of {scenarios-table column: new subscenario
+        ID}, what the link returned
+    :param to_scenario: str; the target scenario
+    :param overrides_before: dictionary; the overrides the link was given
+    :param params: dictionary; the link's parameters
+    :param replaced: list of the columns for which a subscenario was
+        replaced; updated here
+    :param quiet: boolean
+    :return: dictionary of {scenarios-table column: subscenario ID}, with
+        the IDs of the earlier subscenarios that were replaced
+
+    Put the subscenarios a link created in place of the ones an earlier pass
+    created. It is an error if the link built on the one to be replaced
+    (see the module docstring).
+    """
+    base_subscenario_id = None
+    if hasattr(module, "get_base_subscenario_id"):
+        base_subscenario_id = module.get_base_subscenario_id(
+            conn=conn,
+            target_base_scenario_name=to_scenario,
+            target_current_overrides=overrides_before,
+            params=params,
+        )
+
+    result = {}
+    for column, new_id in created.items():
+        result[column] = replace_previous_subscenario(
+            conn=conn, column=column, new_subscenario_id=new_id
+        )
+        if result[column] == new_id:
+            continue
+        if result[column] == base_subscenario_id:
+            raise ValueError(
+                "The pass would build on {column} {id}, which is the "
+                "subscenario it is to replace, so capacities of the earlier "
+                "pass could survive in it. Name the subscenario to build on "
+                "in the link's --params, e.g. "
+                "'{{\"base_{column}\": 1}}', or use "
+                "'{{\"no_base_overlay\": true}}'.".format(
+                    column=column, id=base_subscenario_id
+                )
+            )
+        replaced.append(column)
+        if not quiet:
+            print(
+                "......replaced {} {} with it, keeping ID {}".format(
+                    column, result[column], result[column]
+                )
+            )
+
+    return result
+
+
+def update_scenarios_in_database(conn, scenario_names, column_overrides):
+    """
+    :return: dictionary of {scenario: {column: (old value, new value)}} with
+        the changes made
+
+    Set the scenarios' columns to the overrides. Does not commit.
+    """
+    changes = {}
+    for scenario_name in scenario_names:
+        row = get_scenario_row(conn=conn, scenario_name=scenario_name)
+        changes[scenario_name] = {
+            column: (row[column], value)
+            for column, value in column_overrides.items()
+            if row[column] != value
+        }
+        update_scenario_multiple_columns(
+            io=conn,
+            c=conn.cursor(),
+            scenario_name=scenario_name,
+            column_values_dict={
+                column: new for column, (_, new) in changes[scenario_name].items()
+            },
+        )
+
+    return changes
+
+
+def get_outdated_scenarios(conn, updated_scenarios, replaced):
+    """
+    :param conn: the database connection object
+    :param updated_scenarios: dictionary; see update_scenarios_in_database
+    :param replaced: dictionary of {column: subscenario ID} of the
+        subscenarios whose data were replaced
+    :return: list of the scenarios that have results and that were pointed
+        at other inputs, or use inputs that were replaced
+    """
+    affected = {name for name, changes in updated_scenarios.items() if changes}
+    for column, subscenario_id in replaced.items():
+        affected.update(
+            row[0]
+            for row in conn.execute(
+                "SELECT scenario_name FROM scenarios WHERE {} = ?;".format(column),
+                (subscenario_id,),
+            )
+        )
+
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT scenario_name FROM scenarios WHERE scenario_id IN "
+            "(SELECT scenario_id FROM results_scenario) ORDER BY scenario_id;"
+        )
+        if row[0] in affected
+    ]
+
+
+def print_summary(result, to_scenario, new_scenario, update_scenarios=()):
     """
     Tell the user what was created and what to do with it.
     """
+    if result["outdated_scenarios"]:
+        print(
+            "These scenarios have results from before their inputs changed; "
+            "re-run them: {}".format(", ".join(result["outdated_scenarios"]))
+        )
+
     if result["skip"]:
         print(
             "Nothing to run: a data link found nothing in the source "
-            "scenario's results for scenario '{}' to run on.{}".format(
+            "scenario's results for scenario '{}' to run on.{}{}".format(
                 to_scenario,
                 (
                     " Scenario '{}' was not created.".format(new_scenario)
                     if new_scenario is not None
                     else ""
                 ),
+                (" No scenario was updated." if update_scenarios else ""),
             )
         )
         return
+
+    for scenario_name, changes in result["updated_scenarios"].items():
+        print(
+            "Scenario '{}': {}".format(
+                scenario_name,
+                (
+                    ", ".join(
+                        "{} {} -> {}".format(column, old, new)
+                        for column, (old, new) in changes.items()
+                    )
+                    if changes
+                    else "already uses these inputs"
+                ),
+            )
+        )
 
     scenario_to_run = to_scenario
     if result["new_scenario_id"] is not None:
@@ -451,11 +766,13 @@ def print_summary(result, to_scenario, new_scenario):
                 ),
             )
         )
-    elif result["column_overrides"]:
+    elif result["column_overrides"] and not update_scenarios:
         print(
-            "No scenario uses the new inputs yet. To use them, set these "
-            "scenarios-table columns in a scenario based on '{}' (or re-run "
-            "with --new_scenario):".format(to_scenario)
+            "To use the new inputs, set these scenarios-table columns in a "
+            "scenario based on '{}' (or re-run with --new_scenario or "
+            "--update_scenario):".format(to_scenario)
+            if not result["replaced"]
+            else "The inputs are in:"
         )
         for column, value in result["column_overrides"].items():
             print("  {} = {}".format(column, value))
@@ -494,6 +811,8 @@ def main(args=None):
             quiet=parsed_args.quiet,
             csv_location=parsed_args.csv_location,
             scenarios_csv=parsed_args.scenarios_csv,
+            update_scenarios=parsed_args.update_scenario,
+            replace=parsed_args.replace,
         )
     finally:
         conn.close()
@@ -503,6 +822,7 @@ def main(args=None):
             result=result,
             to_scenario=parsed_args.to_scenario,
             new_scenario=parsed_args.new_scenario,
+            update_scenarios=parsed_args.update_scenario,
         )
 
     return result

@@ -588,6 +588,112 @@ class TestCapacityExpansionToProductionCost(unittest.TestCase):
             self.get_capacities(self.capex_id),
         )
 
+    def test_repeated_pass_with_portfolio_link_gives_the_same_solution(self):
+        # The production cost scenario starts as a plain copy of the
+        # capacity-expansion scenario: the portfolio link makes its
+        # candidates fixed-capacity projects. The same command, twice, as
+        # after two solves of the source; the scenario is run after the second
+        repeated_scenario = "production_cost_from_repeated_pass"
+        conn = sqlite3.connect(self.db_path)
+        create_scenario_variant(
+            conn=conn,
+            base_scenario_name=CAPACITY_EXPANSION_EXAMPLE,
+            variant_scenario_name=repeated_scenario,
+            variant_description="Target of a repeated pass.",
+            column_overrides={},
+        )
+        conn.close()
+        with contextlib.redirect_stdout(io.StringIO()):
+            first, second = (
+                pass_results(
+                    [
+                        "--database",
+                        self.db_path,
+                        "--from_scenario",
+                        self.history["capacity_expansion"][-1]["scenario_name"],
+                        "--to_scenario",
+                        repeated_scenario,
+                        "--link",
+                        "project_portfolio",
+                        "--params",
+                        '{"exclude_unbuilt": true}',
+                        "--link",
+                        "project_specified_capacity",
+                        "--params",
+                        json.dumps(
+                            {
+                                "base_project_specified_capacity_scenario_id": (
+                                    WILDCARD_CAPACITY_ID
+                                ),
+                                "exclude_unbuilt": True,
+                            }
+                        ),
+                        "--name",
+                        "repeated",
+                        "--replace",
+                        "--update_scenario",
+                        repeated_scenario,
+                    ]
+                )
+                for _ in range(2)
+            )
+            run_end_to_end.main(
+                [
+                    "--database",
+                    self.db_path,
+                    "--scenario",
+                    repeated_scenario,
+                    "--scenario_location",
+                    self.scenario_location,
+                    "--quiet",
+                    "--mute_solver_output",
+                ]
+            )
+        self.assertEqual(first["column_overrides"], second["column_overrides"])
+        self.assertEqual(
+            sorted(second["replaced"]),
+            [
+                "project_portfolio_scenario_id",
+                "project_specified_capacity_scenario_id",
+            ],
+        )
+
+        ((scenario_id, objective),) = self.query(
+            "SELECT scenario_id, objective_function_value FROM results_scenario "
+            "JOIN scenarios USING (scenario_id) WHERE scenario_name = ?;",
+            (repeated_scenario,),
+        )
+        # The capacity-expansion run's capacities, without the candidates it
+        # did not build, all as specified projects
+        capex = self.get_capacities(self.capex_id)
+        built = {project for (project, _), mw in capex.items() if mw > 1e-6}
+        capacities = self.get_capacities(scenario_id)
+        self.assertEqual(
+            sorted(capacities),
+            sorted(
+                key
+                for key in capex
+                if key[0] in built or key[0] not in self.candidate_projects
+            ),
+        )
+        for key, capacity in capacities.items():
+            self.assertAlmostEqual(capacity, capex[key], places=6, msg=key)
+        self.assertEqual(
+            self.query(
+                "SELECT DISTINCT capacity_type FROM results_project_period "
+                "WHERE scenario_id = ?;",
+                (scenario_id,),
+            ),
+            [("gen_spec",)],
+        )
+        # ... and the objective of the run with a hand-written portfolio
+        ((loop_objective,),) = self.query(
+            "SELECT objective_function_value FROM results_scenario "
+            "WHERE scenario_id = ?;",
+            (self.pcm_id,),
+        )
+        self.assertAlmostEqual(objective / loop_objective, 1.0, places=6)
+
     def test_manual_pass_csvs_rebuild_the_same_inputs_and_scenario(self):
         # gridpath_pass_results with --csv_location, then the written CSVs
         # loaded into a fresh examples database with the ordinary loaders:
